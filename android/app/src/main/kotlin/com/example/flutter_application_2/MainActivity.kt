@@ -53,6 +53,21 @@ class MainActivity : FlutterActivity() {
                     getInstalledApps()
                 }
 
+                "getAppIcon" -> {
+                    val packageName = call.argument<String>("packageName")
+                    if (packageName.isNullOrBlank()) {
+                        result.success(null)
+                    } else {
+                        runInBackground(result) {
+                            getAppIcon(packageName)
+                        }
+                    }
+                }
+
+                "getDevicePrivacyStatus" -> runInBackground(result) {
+                    getDevicePrivacyStatus()
+                }
+
                 "getAppDetails" -> {
                     val packageName = call.argument<String>("packageName")
                     if (packageName.isNullOrBlank()) {
@@ -69,6 +84,8 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "openAppSettings" -> openAppSettings(call, result)
+                "openPrivacyDashboard" -> openPrivacyDashboard(result)
+                "uninstallApp" -> uninstallApp(call, result)
                 "openWifiSettings" -> openWifiSettings(result)
                 else -> result.notImplemented()
             }
@@ -470,14 +487,189 @@ class MainActivity : FlutterActivity() {
 
     private fun getInstalledApps(): List<Map<String, Any?>> {
         val packageManager = packageManager
-        return installedPackages(0L)
-            .map { packageInfo -> appMap(packageManager, packageInfo) }
+        val listFlags = PackageManager.GET_PERMISSIONS.toLong() or
+            PackageManager.GET_SERVICES.toLong()
+        val packages = try {
+            installedPackages(listFlags)
+        } catch (_: Throwable) {
+            // Fallback for devices with many apps where GET_SERVICES hits
+            // Binder TransactionTooLargeException.
+            try {
+                installedPackages(PackageManager.GET_PERMISSIONS.toLong())
+            } catch (_: Throwable) {
+                installedPackages(0L)
+            }
+        }
+        return packages
+            .map { packageInfo ->
+                val base = appMap(packageManager, packageInfo).toMutableMap()
+                val appInfo = packageInfo.applicationInfo
+                if (appInfo != null) {
+                    try {
+                        base["grantedPermissions"] = extractGrantedPermissionNames(packageInfo)
+                        base["activePrivileges"] = extractActivePrivilegeKeys(packageInfo, appInfo)
+                    } catch (_: Throwable) {
+                        base["grantedPermissions"] = emptyList<String>()
+                        base["activePrivileges"] = emptyList<String>()
+                    }
+                } else {
+                    base["grantedPermissions"] = emptyList<String>()
+                    base["activePrivileges"] = emptyList<String>()
+                }
+                base
+            }
             .sortedWith(
                 compareBy<Map<String, Any?>>(
                     { (it["appName"] as? String)?.lowercase() ?: "" },
                     { (it["packageName"] as? String)?.lowercase() ?: "" }
                 )
             )
+    }
+
+    private fun extractGrantedPermissionNames(packageInfo: PackageInfo): List<String> {
+        val requested = packageInfo.requestedPermissions ?: return emptyList()
+        val flags = packageInfo.requestedPermissionsFlags ?: IntArray(0)
+        val granted = ArrayList<String>()
+        for (i in requested.indices) {
+            val permissionName = requested[i]
+            val grantedByFlag = i < flags.size &&
+                (flags[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+            if (grantedByFlag) {
+                granted.add(permissionName)
+            }
+        }
+        return granted
+    }
+
+    private fun extractActivePrivilegeKeys(
+        packageInfo: PackageInfo,
+        applicationInfo: ApplicationInfo
+    ): List<String> {
+        val packageName = packageInfo.packageName
+        val requested = packageInfo.requestedPermissions?.toSet() ?: emptySet()
+        val services = packageInfo.services?.toList() ?: emptyList()
+        val active = mutableListOf<String>()
+
+        if ("android.permission.SYSTEM_ALERT_WINDOW" in requested &&
+            isSpecialAppOpAllowed(
+                "android:system_alert_window",
+                "android.permission.SYSTEM_ALERT_WINDOW",
+                applicationInfo.uid,
+                packageName
+            )
+        ) {
+            active.add("display_over_other_apps")
+        }
+        if ("android.permission.PACKAGE_USAGE_STATS" in requested &&
+            isSpecialAppOpAllowed(
+                "android:get_usage_stats",
+                "android.permission.PACKAGE_USAGE_STATS",
+                applicationInfo.uid,
+                packageName
+            )
+        ) {
+            active.add("usage_access")
+        }
+        if ("android.permission.REQUEST_INSTALL_PACKAGES" in requested &&
+            isSpecialAppOpAllowed(
+                "android:request_install_packages",
+                "android.permission.REQUEST_INSTALL_PACKAGES",
+                applicationInfo.uid,
+                packageName
+            )
+        ) {
+            active.add("install_unknown_apps")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            "android.permission.MANAGE_EXTERNAL_STORAGE" in requested &&
+            isSpecialAppOpAllowed(
+                "android:manage_external_storage",
+                "android.permission.MANAGE_EXTERNAL_STORAGE",
+                applicationInfo.uid,
+                packageName
+            )
+        ) {
+            active.add("all_files_access")
+        }
+        if ("android.permission.WRITE_SETTINGS" in requested &&
+            isSpecialAppOpAllowed(
+                "android:write_settings",
+                "android.permission.WRITE_SETTINGS",
+                applicationInfo.uid,
+                packageName
+            )
+        ) {
+            active.add("write_settings")
+        }
+        if (services.any { it.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE" } &&
+            isServiceEnabled(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, packageName)
+        ) {
+            active.add("accessibility_service")
+        }
+        if (services.any { it.permission == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" } &&
+            isServiceEnabled("enabled_notification_listeners", packageName)
+        ) {
+            active.add("notification_listener")
+        }
+        val deviceAdminActive = try {
+            val manager = getSystemService(Context.DEVICE_POLICY_SERVICE)
+                as DevicePolicyManager
+            manager.activeAdmins?.any { it.packageName == packageName } == true
+        } catch (_: Throwable) {
+            false
+        }
+        if (deviceAdminActive) {
+            active.add("device_admin")
+        }
+        val batteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+                powerManager.isIgnoringBatteryOptimizations(packageName)
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            false
+        }
+        if (batteryUnrestricted) {
+            active.add("battery_unrestricted")
+        }
+        return active
+    }
+
+    private fun getAppIcon(packageName: String): ByteArray? {
+        return try {
+            val info = packageInfo(packageName, 0L).applicationInfo ?: return null
+            drawableToPng(info.loadIcon(packageManager), maxSize = 96)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun getDevicePrivacyStatus(): Map<String, Any?> {
+        var advancedProtectionSupported = false
+        var advancedProtectionEnabled: Boolean? = null
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                val service = getSystemService("advanced_protection")
+                if (service != null) {
+                    val method = service.javaClass.getMethod("isAdvancedProtectionEnabled")
+                    val value = method.invoke(service)
+                    if (value is Boolean) {
+                        advancedProtectionSupported = true
+                        advancedProtectionEnabled = value
+                    }
+                }
+            } catch (_: Throwable) {
+                // Device/OEM may omit the Advanced Protection service or permission.
+            }
+        }
+        return mapOf(
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "release" to (Build.VERSION.RELEASE ?: ""),
+            "advancedProtectionSupported" to advancedProtectionSupported,
+            "advancedProtectionEnabled" to advancedProtectionEnabled
+        )
     }
 
     private fun getAppDetails(packageName: String): Map<String, Any?> {
@@ -572,9 +764,10 @@ class MainActivity : FlutterActivity() {
             add(
                 key = "display_over_other_apps",
                 label = "Display over other apps",
-                description = "Can place windows or controls on top of other apps when Android allows this special access.",
-                active = isAppOpAllowed(
+                description = "Can place windows or fake screens on top of other apps when enabled.",
+                active = isSpecialAppOpAllowed(
                     "android:system_alert_window",
+                    "android.permission.SYSTEM_ALERT_WINDOW",
                     applicationInfo.uid,
                     packageName
                 )
@@ -585,9 +778,10 @@ class MainActivity : FlutterActivity() {
             add(
                 key = "usage_access",
                 label = "Usage access",
-                description = "Can see information about which apps are used and how often, when this access is enabled.",
-                active = isAppOpAllowed(
+                description = "Can see which apps you open and how often you use them.",
+                active = isSpecialAppOpAllowed(
                     "android:get_usage_stats",
+                    "android.permission.PACKAGE_USAGE_STATS",
                     applicationInfo.uid,
                     packageName
                 )
@@ -598,9 +792,10 @@ class MainActivity : FlutterActivity() {
             add(
                 key = "install_unknown_apps",
                 label = "Install unknown apps",
-                description = "Can ask Android to install app packages from outside the Play Store.",
-                active = isAppOpAllowed(
+                description = "Can ask Android to install apps from outside the Play Store.",
+                active = isSpecialAppOpAllowed(
                     "android:request_install_packages",
+                    "android.permission.REQUEST_INSTALL_PACKAGES",
                     applicationInfo.uid,
                     packageName
                 )
@@ -613,9 +808,24 @@ class MainActivity : FlutterActivity() {
             add(
                 key = "all_files_access",
                 label = "All files access",
-                description = "Can access most shared files on the device when Android grants this special access.",
-                active = isAppOpAllowed(
+                description = "Can read and change most shared files on your phone.",
+                active = isSpecialAppOpAllowed(
                     "android:manage_external_storage",
+                    "android.permission.MANAGE_EXTERNAL_STORAGE",
+                    applicationInfo.uid,
+                    packageName
+                )
+            )
+        }
+
+        if ("android.permission.WRITE_SETTINGS" in requested) {
+            add(
+                key = "write_settings",
+                label = "Modify system settings",
+                description = "Can change device settings such as brightness, ringtone, or timeout.",
+                active = isSpecialAppOpAllowed(
+                    "android:write_settings",
+                    "android.permission.WRITE_SETTINGS",
                     applicationInfo.uid,
                     packageName
                 )
@@ -663,10 +873,10 @@ class MainActivity : FlutterActivity() {
             add(
                 key = "vpn_service",
                 label = "VPN service",
-                description = "The app can provide a VPN connection after the user approves it in Android.",
+                description = "Can create a VPN connection after you approve it. Android hides which app currently owns an active VPN.",
                 active = false,
                 activeText = "Available",
-                inactiveText = "Available to app"
+                inactiveText = "Declared"
             )
         }
 
@@ -820,8 +1030,9 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun isAppOpAllowed(
+    private fun isSpecialAppOpAllowed(
         operation: String,
+        permission: String,
         uid: Int,
         packageName: String
     ): Boolean {
@@ -833,7 +1044,13 @@ class MainActivity : FlutterActivity() {
                 @Suppress("DEPRECATION")
                 appOps.checkOpNoThrow(operation, uid, packageName)
             }
-            mode == AppOpsManager.MODE_ALLOWED
+            when (mode) {
+                AppOpsManager.MODE_ALLOWED -> true
+                AppOpsManager.MODE_DEFAULT ->
+                    packageManager.checkPermission(permission, packageName) ==
+                        PackageManager.PERMISSION_GRANTED
+                else -> false
+            }
         } catch (_: Throwable) {
             false
         }
@@ -892,7 +1109,8 @@ class MainActivity : FlutterActivity() {
             "targetSdk" to (appInfo?.targetSdkVersion ?: 0),
             "firstInstallTime" to packageInfo.firstInstallTime,
             "lastUpdateTime" to packageInfo.lastUpdateTime,
-            "installer" to friendlyInstallerName(installer)
+            "installer" to friendlyInstallerName(installer),
+            "installerPackage" to (installer ?: "")
         )
     }
 
@@ -962,6 +1180,57 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun openPrivacyDashboard(result: MethodChannel.Result) {
+        val candidates = listOf(
+            Intent("android.intent.action.VIEW_PERMISSION_USAGE"),
+            Intent(Settings.ACTION_PRIVACY_SETTINGS),
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (intent.resolveActivity(packageManager) != null) {
+                    startActivity(intent)
+                    result.success(null)
+                    return
+                }
+            } catch (_: Throwable) {
+                continue
+            }
+        }
+        result.error(
+            "PRIVACY_SETTINGS_UNAVAILABLE",
+            "Could not open Android Privacy Dashboard on this device.",
+            null
+        )
+    }
+
+    private fun uninstallApp(
+        call: MethodCall,
+        result: MethodChannel.Result
+    ) {
+        val packageName = call.argument<String>("packageName")
+        if (packageName.isNullOrBlank()) {
+            result.error("INVALID_PACKAGE", "A package name is required.", null)
+            return
+        }
+        try {
+            startActivity(
+                Intent(
+                    Intent.ACTION_DELETE,
+                    Uri.parse("package:$packageName")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            result.success(null)
+        } catch (error: Throwable) {
+            result.error(
+                "UNINSTALL_FAILED",
+                error.message ?: "Could not open the uninstall prompt.",
+                null
+            )
+        }
+    }
+
     private fun openWifiSettings(result: MethodChannel.Result) {
         try {
             startActivity(
@@ -978,22 +1247,27 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun drawableToPng(drawable: Drawable): ByteArray? {
+    private fun drawableToPng(drawable: Drawable, maxSize: Int = 128): ByteArray? {
         return try {
-            val bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            val rawBitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
                 drawable.bitmap
             } else {
-                val width = max(drawable.intrinsicWidth, 96)
-                val height = max(drawable.intrinsicHeight, 96)
+                val width = max(drawable.intrinsicWidth.coerceAtMost(maxSize), 96)
+                val height = max(drawable.intrinsicHeight.coerceAtMost(maxSize), 96)
                 Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
                     val canvas = Canvas(it)
                     drawable.setBounds(0, 0, canvas.width, canvas.height)
                     drawable.draw(canvas)
                 }
             }
+            val bitmap = if (rawBitmap.width > maxSize || rawBitmap.height > maxSize) {
+                Bitmap.createScaledBitmap(rawBitmap, maxSize, maxSize, true)
+            } else {
+                rawBitmap
+            }
 
             ByteArrayOutputStream().use { output ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+                bitmap.compress(Bitmap.CompressFormat.PNG, 90, output)
                 output.toByteArray()
             }
         } catch (_: Throwable) {
