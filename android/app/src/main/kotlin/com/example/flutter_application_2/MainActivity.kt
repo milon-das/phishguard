@@ -83,8 +83,11 @@ class MainActivity : FlutterActivity() {
             channelName
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "getInstalledApps" -> runInBackground(result) {
-                    getInstalledApps()
+                "getInstalledApps" -> {
+                    val includeSystem = call.argument<Boolean>("includeSystem") ?: true
+                    runInBackground(result) {
+                        getInstalledApps(includeSystem)
+                    }
                 }
 
                 "getAppIcon" -> {
@@ -556,7 +559,7 @@ class MainActivity : FlutterActivity() {
         }.start()
     }
 
-    private fun getInstalledApps(): List<Map<String, Any?>> {
+    private fun getInstalledApps(includeSystem: Boolean = true): List<Map<String, Any?>> {
         val packageManager = packageManager
         val listFlags = PackageManager.GET_PERMISSIONS.toLong() or
             PackageManager.GET_SERVICES.toLong()
@@ -571,7 +574,16 @@ class MainActivity : FlutterActivity() {
                 installedPackages(0L)
             }
         }
-        return packages
+        val filtered = if (includeSystem) {
+            packages
+        } else {
+            packages.filter { pkg ->
+                val flags = pkg.applicationInfo?.flags ?: 0
+                flags and ApplicationInfo.FLAG_SYSTEM == 0 &&
+                    flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0
+            }
+        }
+        return filtered
             .map { packageInfo ->
                 val base = appMap(packageManager, packageInfo).toMutableMap()
                 val appInfo = packageInfo.applicationInfo

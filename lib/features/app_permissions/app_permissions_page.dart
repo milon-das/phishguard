@@ -156,13 +156,64 @@ class DeviceInspectionService {
       MethodChannel('cybersecurity_toolkit/device_inspection');
   static final Map<String, Uint8List?> _iconCache = <String, Uint8List?>{};
 
-  static Future<List<InstalledAppInfo>> getInstalledApps() async {
-    final result =
-        await _channel.invokeListMethod<dynamic>('getInstalledApps');
-    return (result ?? const [])
+  static List<InstalledAppInfo>? _cachedAllApps;
+  static DateTime? _cachedAllAppsAt;
+  static List<InstalledAppInfo>? _cachedUserApps;
+  static DateTime? _cachedUserAppsAt;
+  static const Duration _appsCacheTtl = Duration(minutes: 3);
+
+  static void invalidateAppsCache() {
+    _cachedAllApps = null;
+    _cachedAllAppsAt = null;
+    _cachedUserApps = null;
+    _cachedUserAppsAt = null;
+  }
+
+  static Future<List<InstalledAppInfo>> getInstalledApps({
+    bool includeSystem = true,
+    bool forceRefresh = false,
+  }) async {
+    final now = DateTime.now();
+    if (!forceRefresh) {
+      if (includeSystem &&
+          _cachedAllApps != null &&
+          _cachedAllAppsAt != null &&
+          now.difference(_cachedAllAppsAt!) < _appsCacheTtl) {
+        return _cachedAllApps!;
+      }
+      if (!includeSystem) {
+        if (_cachedUserApps != null &&
+            _cachedUserAppsAt != null &&
+            now.difference(_cachedUserAppsAt!) < _appsCacheTtl) {
+          return _cachedUserApps!;
+        }
+        if (_cachedAllApps != null &&
+            _cachedAllAppsAt != null &&
+            now.difference(_cachedAllAppsAt!) < _appsCacheTtl) {
+          return _cachedAllApps!.where((a) => !a.isSystem).toList(growable: false);
+        }
+      }
+    }
+
+    final result = await _channel.invokeListMethod<dynamic>(
+      'getInstalledApps',
+      {'includeSystem': includeSystem},
+    );
+    final parsed = (result ?? const [])
         .whereType<Map>()
         .map((item) => InstalledAppInfo.fromMap(item))
-        .toList();
+        .toList(growable: false);
+
+    if (includeSystem) {
+      _cachedAllApps = parsed;
+      _cachedAllAppsAt = now;
+      _cachedUserApps = parsed.where((a) => !a.isSystem).toList(growable: false);
+      _cachedUserAppsAt = now;
+    } else {
+      _cachedUserApps = parsed;
+      _cachedUserAppsAt = now;
+    }
+    return parsed;
   }
 
   static Future<Uint8List?> getAppIcon(String packageName) async {
@@ -212,6 +263,7 @@ class DeviceInspectionService {
   }
 
   static Future<void> openAppSettings(String packageName) {
+    invalidateAppsCache();
     return _channel.invokeMethod<void>(
       'openAppSettings',
       {'packageName': packageName},
@@ -223,6 +275,7 @@ class DeviceInspectionService {
   }
 
   static Future<void> uninstallApp(String packageName) {
+    invalidateAppsCache();
     return _channel.invokeMethod<void>(
       'uninstallApp',
       {'packageName': packageName},
@@ -392,6 +445,8 @@ class _LazyAppIconState extends State<_LazyAppIcon> {
           bytes,
           width: widget.size,
           height: widget.size,
+          cacheWidth: (widget.size * 3).round(),
+          cacheHeight: (widget.size * 3).round(),
           fit: BoxFit.cover,
           gaplessPlayback: true,
         ),
@@ -497,7 +552,7 @@ class _AppPermissionsPageState extends State<AppPermissionsPage> {
     await _loadApps();
   }
 
-  Future<void> _loadApps() async {
+  Future<void> _loadApps({bool forceRefresh = false}) async {
     setState(() {
       _loading = true;
       _error = null;
@@ -510,7 +565,10 @@ class _AppPermissionsPageState extends State<AppPermissionsPage> {
         );
       }
       final results = await Future.wait<dynamic>([
-        DeviceInspectionService.getInstalledApps(),
+        DeviceInspectionService.getInstalledApps(
+          includeSystem: true,
+          forceRefresh: forceRefresh,
+        ),
         DeviceInspectionService.getDevicePrivacyStatus(),
       ]);
       final apps = results[0] as List<InstalledAppInfo>;
@@ -635,7 +693,7 @@ class _AppPermissionsPageState extends State<AppPermissionsPage> {
           ),
           IconButton(
             tooltip: 'Refresh app list',
-            onPressed: _loading ? null : _loadApps,
+            onPressed: _loading ? null : () => _loadApps(forceRefresh: true),
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
@@ -673,7 +731,7 @@ class _AppPermissionsPageState extends State<AppPermissionsPage> {
             ),
             const SizedBox(height: 18),
             ElevatedButton.icon(
-              onPressed: _loadApps,
+              onPressed: () => _loadApps(forceRefresh: true),
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('Try again'),
             ),
@@ -702,7 +760,7 @@ class _AppPermissionsPageState extends State<AppPermissionsPage> {
     final aapmEnabled = _privacyStatus?['advancedProtectionEnabled'] == true;
 
     return RefreshIndicator(
-      onRefresh: _loadApps,
+      onRefresh: () => _loadApps(forceRefresh: true),
       color: CyberPalette.accent,
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),

@@ -18,7 +18,7 @@ class _DeviceCheckupPageState extends State<DeviceCheckupPage> {
     _runCheckup();
   }
 
-  Future<void> _runCheckup() async {
+  Future<void> _runCheckup({bool forceRefresh = false}) async {
     setState(() => _loading = true);
     Map<String, dynamic> native = const {};
     int? highControlCount;
@@ -27,11 +27,14 @@ class _DeviceCheckupPageState extends State<DeviceCheckupPage> {
     if (Platform.isAndroid) {
       native = await DeviceInspectionService.getDeviceSecurityCheckup();
       try {
-        final apps = await DeviceInspectionService.getInstalledApps();
-        final userApps = apps.where((a) => !a.isSystem);
+        final userApps = await DeviceInspectionService.getInstalledApps(
+          includeSystem: false,
+          forceRefresh: forceRefresh,
+        );
         var hc = 0;
         var side = 0;
         for (final app in userApps) {
+          if (app.isSystem) continue;
           final summary = AppPermissionsHelpers.summarizeApp(app);
           if (summary.hasHighControl) hc++;
           if (summary.isSideloaded) side++;
@@ -161,7 +164,7 @@ class _DeviceCheckupPageState extends State<DeviceCheckupPage> {
         actions: [
           IconButton(
             tooltip: 'Re-run checkup',
-            onPressed: _loading ? null : _runCheckup,
+            onPressed: _loading ? null : () => _runCheckup(forceRefresh: true),
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
@@ -184,7 +187,7 @@ class _DeviceCheckupPageState extends State<DeviceCheckupPage> {
                 : CyberPalette.danger;
 
     return RefreshIndicator(
-      onRefresh: _runCheckup,
+      onRefresh: () => _runCheckup(forceRefresh: true),
       color: CyberPalette.accent,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),

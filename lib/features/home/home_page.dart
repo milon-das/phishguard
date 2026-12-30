@@ -19,53 +19,50 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
     _loadDashboard();
   }
 
-  Future<void> _loadDashboard() async {
-    List<HistoryItem> history = const [];
-    String? apiKey;
+  Future<void> _loadDashboard({bool forceRefreshApps = false}) async {
+    final historyFuture = HistoryManager.loadHistory().catchError((_) => <HistoryItem>[]);
+    final apiKeyFuture = SecureSecrets.getVirusTotalApiKey().catchError((_) => null);
+    final nativeFuture = Platform.isAndroid
+        ? DeviceInspectionService.getDeviceSecurityCheckup().catchError((_) => const <String, dynamic>{})
+        : Future.value(const <String, dynamic>{});
+
+    final results = await Future.wait<dynamic>([
+      historyFuture,
+      apiKeyFuture,
+      nativeFuture,
+    ]);
+
+    final history = results[0] as List<HistoryItem>;
+    final apiKey = results[1] as String?;
+    final native = results[2] as Map<String, dynamic>;
     DeviceCheckupReport? checkup;
 
-    try {
-      history = await HistoryManager.loadHistory();
-    } catch (_) {
-      history = const [];
-    }
-
-    try {
-      apiKey = await SecureSecrets.getVirusTotalApiKey();
-    } catch (_) {
-      apiKey = null;
-    }
-
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid && native.isNotEmpty) {
+      int? highControlCount;
+      int? sideloadedCount;
       try {
-        final native = await DeviceInspectionService.getDeviceSecurityCheckup();
-        if (native.isNotEmpty) {
-          int? highControlCount;
-          int? sideloadedCount;
-          try {
-            final apps = await DeviceInspectionService.getInstalledApps();
-            final userApps = apps.where((a) => !a.isSystem);
-            var hc = 0;
-            var side = 0;
-            for (final app in userApps) {
-              final summary = AppPermissionsHelpers.summarizeApp(app);
-              if (summary.hasHighControl) hc++;
-              if (summary.isSideloaded) side++;
-            }
-            highControlCount = hc;
-            sideloadedCount = side;
-          } catch (_) {
-            // Keep checkup score based on native posture if app list is blocked.
-          }
-          checkup = DeviceCheckupHelpers.evaluate(
-            nativeCheckup: native,
-            highControlAppsCount: highControlCount,
-            sideloadedAppsCount: sideloadedCount,
-          );
+        final userApps = await DeviceInspectionService.getInstalledApps(
+          includeSystem: false,
+          forceRefresh: forceRefreshApps,
+        );
+        var hc = 0;
+        var side = 0;
+        for (final app in userApps) {
+          if (app.isSystem) continue;
+          final summary = AppPermissionsHelpers.summarizeApp(app);
+          if (summary.hasHighControl) hc++;
+          if (summary.isSideloaded) side++;
         }
+        highControlCount = hc;
+        sideloadedCount = side;
       } catch (_) {
-        checkup = null;
+        // Keep checkup score based on native posture if app list is blocked.
       }
+      checkup = DeviceCheckupHelpers.evaluate(
+        nativeCheckup: native,
+        highControlAppsCount: highControlCount,
+        sideloadedAppsCount: sideloadedCount,
+      );
     }
 
     if (!mounted) return;
@@ -210,7 +207,7 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
           top: false,
           child: RefreshIndicator(
             color: CyberPalette.accent,
-            onRefresh: _loadDashboard,
+            onRefresh: () => _loadDashboard(forceRefreshApps: true),
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
               padding: EdgeInsets.fromLTRB(
@@ -828,8 +825,10 @@ class _HomeBrandMark extends StatelessWidget {
         'assets/icons/cybersecurity_toolkit_icon.png',
         width: 40,
         height: 40,
+        cacheWidth: 120,
+        cacheHeight: 120,
         fit: BoxFit.cover,
-        filterQuality: FilterQuality.high,
+        filterQuality: FilterQuality.medium,
       ),
     );
   }
