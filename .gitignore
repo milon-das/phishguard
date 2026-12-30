@@ -18,10 +18,30 @@ train/
 *.csv
 android/.kotlin/
 ios/Pods/
-.flutter-plugins
-.flutter-plugins-dependencies
 lib/main.dart.backup
 macos/
 windows/
 linux/
 ios/
+# Pretrained ML model weights (downloaded at build time)
+backend/models/*.model
+backend/models/*.pkl
+backend/models/.cache/
+
+# Flutter and Dart generated files
+# IDE files
+*.iml
+# Android generated files
+android/.gradle/
+android/local.properties
+# JVM crash files
+**/hs_err_pid*.log
+**/replay_pid*.log
+# Local configuration
+# Manual backups
+*.backup
+*.bak
+# Python generated files
+# OS files
+.DS_Store
+Thumbs.db

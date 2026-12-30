@@ -1,29 +1,76 @@
 """
-PhishGuard FastAPI Backend - ML fallback only.
+Cybersecurity Toolkit - EMBER2024 Layer 2 Malware Detection Backend.
 
-VirusTotal URL requests are performed directly by the Flutter application
-using the user's own API key. This Render service performs only the local
-machine-learning fallback when VirusTotal is unavailable or has no usable
-report.
+VirusTotal lookups are executed directly on the Android client using the user's
+own API key (Layer 1). This Render service performs EMBER2024 static file
+classification (Layer 2) for APK, PDF, ELF, Win32, Win64, .NET, and general
+binary files using EMBER Feature Version 3 + pretrained LightGBM classifiers.
+
+Paper:
+  Robert J. Joyce et al., "EMBER2024 - A Benchmark Dataset for Holistic
+  Evaluation of Malware Classifiers", KDD '25 (arXiv:2506.05074).
 """
 
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, field_validator
-import asyncio
-import joblib
-import os
-import scipy.sparse as sp
-from typing import Optional, Tuple, Dict
+from __future__ import annotations
 
-from url_features import extract_features_batch
+import asyncio
+import os
+from contextlib import asynccontextmanager
+from typing import Any, Optional
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+try:
+    from .ember_service import (
+        DEFAULT_MALICIOUS_THRESHOLD,
+        DEFAULT_SUSPICIOUS_THRESHOLD,
+        MODEL_KEYS,
+        PAPER_BENCHMARK_AUC,
+        Ember2024Service,
+    )
+except ImportError:
+    from ember_service import (
+        DEFAULT_MALICIOUS_THRESHOLD,
+        DEFAULT_SUSPICIOUS_THRESHOLD,
+        MODEL_KEYS,
+        PAPER_BENCHMARK_AUC,
+        Ember2024Service,
+    )
+
+MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "32"))
+MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
+READ_CHUNK_BYTES = 1024 * 1024  # 1 MB chunks to enforce size limit safely
+MAX_CONCURRENT_SCANS = int(os.getenv("MAX_CONCURRENT_SCANS", "4"))
+
+ember_service: Optional[Ember2024Service] = None
+_scan_semaphore = asyncio.Semaphore(MAX_CONCURRENT_SCANS)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global ember_service
+    print("=" * 72, flush=True)
+    print("Initializing EMBER2024 Layer 2 Malware Detection Backend...", flush=True)
+    ember_service = Ember2024Service()
+    loaded = ember_service.loaded_models()
+    print(f"Loaded models ({len(loaded)}/{len(MODEL_KEYS)}): {', '.join(loaded)}", flush=True)
+    if ember_service.load_errors:
+        print(f"Missing/failed models: {ember_service.load_errors}", flush=True)
+    print(
+        f"Max file size: {MAX_FILE_SIZE_MB} MB | "
+        f"Max concurrent scans: {MAX_CONCURRENT_SCANS}",
+        flush=True,
+    )
+    print("=" * 72, flush=True)
+    yield
+
 
 app = FastAPI(
-    title="PhishGuard ML Fallback API",
-    version="2.0.0",
-    docs_url=None,
-    redoc_url=None,
-    openapi_url=None,
+    title="Cybersecurity Toolkit - EMBER2024 Layer 2 API",
+    version="3.0.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -34,187 +81,159 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
-MODEL_DIR = os.path.join(os.path.dirname(__file__), "models")
-char_tfidf = joblib.load(
-    os.path.join(MODEL_DIR, "PhiUSIIL_Phishing_URL_Dataset_char_tfidf.pkl")
-)
-word_tfidf = joblib.load(
-    os.path.join(MODEL_DIR, "PhiUSIIL_Phishing_URL_Dataset_word_tfidf.pkl")
-)
-ml_model = joblib.load(
-    os.path.join(MODEL_DIR, "PhiUSIIL_Phishing_URL_Dataset_rf.pkl")
-)
 
-print("=" * 80, flush=True)
-print("PhishGuard ML fallback backend loaded", flush=True)
-print("Model: PhiUSIIL Random Forest", flush=True)
-print("Mode: ML fallback only; VirusTotal is called directly by Flutter", flush=True)
-print("Training set: 235,370 unique URLs", flush=True)
-print("=" * 80, flush=True)
-
-MAX_URL_LENGTH = 2048
-_MAX_CONCURRENT = 8
-_active_requests = 0
-
-
-class URLCheckRequest(BaseModel):
-    url: str
-
-    @field_validator("url")
-    @classmethod
-    def validate_url(cls, value: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("URL is required")
-        if len(normalized) > MAX_URL_LENGTH:
-            raise ValueError(
-                f"URL exceeds maximum length of {MAX_URL_LENGTH} characters"
-            )
-        if not (
-            normalized.startswith("http://")
-            or normalized.startswith("https://")
-        ):
-            raise ValueError("URL must start with http:// or https://")
-        return normalized
-
-
-class URLCheckResponse(BaseModel):
-    url: str
+class FileScanResponse(BaseModel):
+    filename: str
+    sha256: str
+    file_size: int
+    file_type: str
+    model_used: str
+    model_key: str
+    feature_version: int
+    feature_dim: int
+    active_feature_dim: int
+    is_pe: bool
+    entropy: float
+    parse_warnings_count: int
     verdict: str
     confidence: float
-    vt_result: Optional[dict] = None
-    ml_result: Optional[dict]
+    malicious_probability: float
+    benign_probability: float
+    prediction: str
+    thresholds: dict[str, float]
+    paper_benchmark: Optional[dict[str, float]] = None
     method_used: str
     details: str
-
-
-def check_ml_model(url: str) -> Optional[Dict]:
-    """Run the trained URL classifier and return class probabilities."""
-    try:
-        normalized_url = url.strip().lower()
-        lexical_features = extract_features_batch([normalized_url])
-        character_features = char_tfidf.transform([normalized_url])
-        word_features = word_tfidf.transform([normalized_url])
-        numeric_features = sp.csr_matrix(lexical_features)
-        feature_matrix = sp.hstack(
-            [character_features, word_features, numeric_features]
-        )
-
-        prediction = ml_model.predict(feature_matrix)[0]
-        probabilities = ml_model.predict_proba(feature_matrix)[0]
-
-        malicious_probability = float(probabilities[1])
-        benign_probability = float(probabilities[0])
-
-        return {
-            "prediction": "Malicious" if prediction == 1 else "Benign",
-            "malicious_probability": malicious_probability,
-            "benign_probability": benign_probability,
-            "confidence": max(malicious_probability, benign_probability),
-        }
-    except Exception as error:
-        print(
-            f"[ML] Prediction failed: {type(error).__name__}: {error}",
-            flush=True,
-        )
-        return None
-
-
-def determine_ml_verdict(ml_result: Optional[Dict]) -> Tuple[str, float, str]:
-    if ml_result is None:
-        return (
-            "Unknown",
-            0.0,
-            "The ML fallback could not analyze this URL.",
-        )
-
-    malicious_probability = ml_result.get("malicious_probability", 0.0)
-
-    if malicious_probability > 0.70:
-        return (
-            "Malicious",
-            malicious_probability,
-            "The ML model detected high-risk URL patterns "
-            f"with a malicious probability of {malicious_probability:.1%}.",
-        )
-
-    if malicious_probability > 0.50:
-        return (
-            "Suspicious",
-            malicious_probability,
-            "The ML model detected suspicious URL patterns "
-            f"with a malicious probability of {malicious_probability:.1%}.",
-        )
-
-    return (
-        "Safe",
-        1.0 - malicious_probability,
-        "The ML model found a low malicious-pattern probability "
-        f"of {malicious_probability:.1%}.",
-    )
+    signals: list[dict[str, Any]]
+    ember_result: dict[str, Any]
 
 
 @app.get("/")
 async def root():
+    ready = ember_service is not None and ember_service.is_ready
     return {
-        "service": "PhishGuard ML Fallback API",
-        "status": "running",
-        "mode": "ml_fallback_only",
+        "service": "Cybersecurity Toolkit - EMBER2024 Layer 2 API",
+        "version": "3.0.0",
+        "status": "running" if ready else "degraded",
+        "model_family": "EMBER2024 (LightGBM + EMBER Feature v3)",
+        "paper": "arXiv:2506.05074 (KDD '25)",
+        "loaded_models": ember_service.loaded_models() if ember_service else [],
+        "endpoints": {
+            "health": "GET /health",
+            "models": "GET /models",
+            "check_file": "POST /check-file",
+        },
     }
-
-
-@app.post("/check-url", response_model=URLCheckResponse)
-async def check_url(request: URLCheckRequest):
-    global _active_requests
-
-    if _active_requests >= _MAX_CONCURRENT:
-        raise HTTPException(
-            status_code=503,
-            detail="Server is busy. Please retry in a few seconds.",
-            headers={"Retry-After": "10"},
-        )
-
-    _active_requests += 1
-    try:
-        print(
-            f"[REQUEST] POST /check-url | url={request.url} | mode=ml_only",
-            flush=True,
-        )
-
-        ml_result = await asyncio.to_thread(check_ml_model, request.url)
-        verdict, confidence, details = determine_ml_verdict(ml_result)
-
-        print(
-            f"[REQUEST] Final result | method=ML Model | "
-            f"verdict={verdict} | confidence={confidence:.4f}",
-            flush=True,
-        )
-
-        return URLCheckResponse(
-            url=request.url,
-            verdict=verdict,
-            confidence=confidence,
-            vt_result=None,
-            ml_result=ml_result,
-            method_used="ML Model",
-            details=details,
-        )
-    finally:
-        _active_requests -= 1
 
 
 @app.get("/health")
 @app.head("/health")
 async def health():
+    loaded = ember_service.loaded_models() if ember_service else []
+    ready = len(loaded) > 0
     return {
-        "status": "healthy",
-        "ml_model_loaded": ml_model is not None,
-        "mode": "ml_fallback_only",
+        "status": "healthy" if ready else "no_models_loaded",
+        "ember_ready": ready,
+        "loaded_models": loaded,
+        "loaded_count": len(loaded),
+        "expected_count": len(MODEL_KEYS),
+        "max_file_size_mb": MAX_FILE_SIZE_MB,
+        "mode": "ember2024_layer2_file_scan",
         "virus_total_handled_by": "flutter_client",
     }
+
+
+@app.get("/models")
+async def list_models():
+    loaded = set(ember_service.loaded_models()) if ember_service else set()
+    return {
+        "feature_version": 3,
+        "feature_dim": 2568,
+        "non_pe_active_dim": 696,
+        "thresholds": {
+            "suspicious": DEFAULT_SUSPICIOUS_THRESHOLD,
+            "malicious": DEFAULT_MALICIOUS_THRESHOLD,
+        },
+        "models": [
+            {
+                "key": key,
+                "filename": filename,
+                "loaded": key in loaded,
+                "paper_benchmark": PAPER_BENCHMARK_AUC.get(key),
+            }
+            for key, filename in MODEL_KEYS.items()
+        ],
+        "errors": ember_service.load_errors if ember_service else {},
+    }
+
+
+@app.post("/check-file", response_model=FileScanResponse)
+async def check_file(file: UploadFile = File(...)):
+    """Run EMBER2024 Feature v3 extraction and LightGBM malware scoring on a file."""
+    if ember_service is None or not ember_service.is_ready:
+        raise HTTPException(
+            status_code=503,
+            detail="EMBER2024 models are not loaded on the server.",
+        )
+
+    if _scan_semaphore.locked():
+        raise HTTPException(
+            status_code=503,
+            detail="Server is busy scanning other files. Please retry shortly.",
+            headers={"Retry-After": "10"},
+        )
+
+    async with _scan_semaphore:
+        chunks = bytearray()
+        total = 0
+        while True:
+            chunk = await file.read(READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_FILE_SIZE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File exceeds maximum allowed size of {MAX_FILE_SIZE_MB} MB.",
+                )
+            chunks.extend(chunk)
+
+        if total == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+        filename = os.path.basename(file.filename or "unknown")
+        file_bytes = bytes(chunks)
+        del chunks
+
+        try:
+            result = await asyncio.to_thread(
+                ember_service.analyze_bytes,
+                file_bytes,
+                filename,
+            )
+            print(
+                f"[EMBER2024] file={filename} type={result['file_type']} "
+                f"model={result['model_key']} verdict={result['verdict']} "
+                f"prob={result['malicious_probability']:.4f}",
+                flush=True,
+            )
+            return FileScanResponse(**result)
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            print(
+                f"[EMBER2024] Scan error for {filename}: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"EMBER2024 analysis failed: {type(exc).__name__}",
+            ) from exc
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8000")))

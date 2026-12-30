@@ -1,68 +1,92 @@
 #!/usr/bin/env python3
 """
-Download ML models during deployment.
-Fallback: If GitHub Release not available, use pre-uploaded smaller models.
+Download the 8 pretrained EMBER2024 LightGBM malware detection models
+from Hugging Face (joyce8/EMBER2024-benchmark-models).
+
+Reference:
+  Robert J. Joyce et al., "EMBER2024 - A Benchmark Dataset for Holistic
+  Evaluation of Malware Classifiers", KDD '25 (arXiv:2506.05074).
+  Repository: https://github.com/FutureComputing4AI/EMBER2024
+
+Note:
+  EMBER2024_family.model (458 MB) and auxiliary multi-label tag models are
+  intentionally excluded so the service fits cleanly within Render's 512 MB RAM.
+  The 8 detection models total ~29.7 MB (~3.7 MB each).
 """
+
 import os
 import sys
-import hashlib
-import urllib.request
+from pathlib import Path
 
-MODEL_DIR = os.path.join(os.path.dirname(__file__), 'models')
-os.makedirs(MODEL_DIR, exist_ok=True)
+from huggingface_hub import hf_hub_download
 
-# Large model to download (42 MB - too big for git)
-LARGE_MODEL_URL = "https://github.com/milon-das/phishguard/releases/download/v1.0/PhiUSIIL_Phishing_URL_Dataset_rf.pkl"
-LARGE_MODEL_PATH = os.path.join(MODEL_DIR, "PhiUSIIL_Phishing_URL_Dataset_rf.pkl")
-LARGE_MODEL_SHA256 = "32ec0480cfb8789d0b5e4155cb4e3de3724ca0e271fa4e7f3fc7288749d64d43"
+REPO_ID = "joyce8/EMBER2024-benchmark-models"
 
-def sha256_of(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for chunk in iter(lambda: f.read(65536), b''):
-            h.update(chunk)
-    return h.hexdigest()
+DETECTION_MODELS = (
+    "EMBER2024_all.model",
+    "EMBER2024_PE.model",
+    "EMBER2024_Win32.model",
+    "EMBER2024_Win64.model",
+    "EMBER2024_Dot_Net.model",
+    "EMBER2024_APK.model",
+    "EMBER2024_ELF.model",
+    "EMBER2024_PDF.model",
+)
 
-def download_file(url, destination, expected_sha256=None):
-    """Download file and verify integrity"""
+MIN_MODEL_SIZE_BYTES = 1_000_000  # Sanity check: each model is ~3.7 MB
+
+
+def get_model_dir() -> Path:
+    env_dir = os.getenv("EMBER_MODEL_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return Path(__file__).resolve().parent / "models"
+
+
+def download_detection_models(model_dir: Path | None = None) -> list[Path]:
+    target_dir = model_dir or get_model_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    downloaded: list[Path] = []
+    for filename in DETECTION_MODELS:
+        dest = target_dir / filename
+        if dest.exists() and dest.stat().st_size >= MIN_MODEL_SIZE_BYTES:
+            print(f"[OK] Already present: {filename} ({dest.stat().st_size / 1e6:.2f} MB)")
+            downloaded.append(dest)
+            continue
+
+        print(f"[DL] Downloading {filename} from {REPO_ID}...")
+        local_path = Path(
+            hf_hub_download(
+                repo_id=REPO_ID,
+                filename=filename,
+                local_dir=str(target_dir),
+            )
+        )
+        size = local_path.stat().st_size
+        if size < MIN_MODEL_SIZE_BYTES:
+            raise RuntimeError(f"Downloaded model {filename} looks corrupt ({size} bytes)")
+        print(f"[OK] Saved {filename} ({size / 1e6:.2f} MB)")
+        downloaded.append(local_path)
+
+    return downloaded
+
+
+def main() -> int:
+    print("=" * 68)
+    print("EMBER2024 Pretrained Detection Model Setup")
+    print("=" * 68)
     try:
-        print(f"Downloading {os.path.basename(destination)}...")
-        urllib.request.urlretrieve(url, destination)
-        if expected_sha256:
-            actual = sha256_of(destination)
-            if actual != expected_sha256:
-                os.remove(destination)
-                print(f"✗ Integrity check FAILED (got {actual})")
-                return False
-            print(f"✓ Integrity verified")
-        print(f"✓ Downloaded {os.path.basename(destination)}")
-        return True
-    except Exception as e:
-        print(f"✗ Failed to download: {e}")
-        return False
+        paths = download_detection_models()
+        total_mb = sum(p.stat().st_size for p in paths) / 1e6
+        print("=" * 68)
+        print(f"Ready: {len(paths)}/{len(DETECTION_MODELS)} models ({total_mb:.2f} MB total)")
+        print("=" * 68)
+        return 0
+    except Exception as exc:
+        print(f"[ERROR] Failed to download EMBER2024 models: {exc}", file=sys.stderr)
+        return 1
+
 
 if __name__ == "__main__":
-    print("=" * 60)
-    print("PhishGuard Model Setup")
-    print("=" * 60)
-    
-    # Check if large model exists
-    if os.path.exists(LARGE_MODEL_PATH):
-        print(f"✓ Model already exists: {os.path.basename(LARGE_MODEL_PATH)}")
-        sys.exit(0)
-    
-    # Download from GitHub Release
-    print(f"\nDownloading large model from GitHub Release...")
-    success = download_file(LARGE_MODEL_URL, LARGE_MODEL_PATH, expected_sha256=LARGE_MODEL_SHA256)
-    
-    if success:
-        print("\n✓ All models ready!")
-        sys.exit(0)
-    else:
-        print("\n⚠ Warning: Could not download large model.")
-        print("Upload models to GitHub Release:")
-        print("1. Go to: https://github.com/milon-das/phishguard/releases/new")
-        print("2. Tag: v1.0")
-        print("3. Upload: PhiUSIIL_Phishing_URL_Dataset_rf.pkl")
-        print("4. Redeploy on Render")
-        sys.exit(1)
+    raise SystemExit(main())

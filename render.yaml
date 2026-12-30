@@ -2,10 +2,16 @@ services:
   - type: web
     name: phishguard-ml-backend
     env: python
-    region: singapore # or oregon, frankfurt (closest to users)
-    buildCommand: python backend/download_models.py && pip install -r backend/requirements.txt
+    region: singapore
+    buildCommand: pip install -r backend/requirements.txt && python backend/download_models.py
     startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: PYTHON_VERSION
-        value: 3.11.0
+        value: 3.11.11
+      - key: EMBER_MODEL_DIR
+        value: /opt/render/project/src/backend/models
+      - key: MAX_FILE_SIZE_MB
+        value: "32"
+      - key: MAX_CONCURRENT_SCANS
+        value: "4"
     healthCheckPath: /health
