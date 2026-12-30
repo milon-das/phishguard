@@ -40,7 +40,28 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
       try {
         final native = await DeviceInspectionService.getDeviceSecurityCheckup();
         if (native.isNotEmpty) {
-          checkup = DeviceCheckupHelpers.evaluate(nativeCheckup: native);
+          int? highControlCount;
+          int? sideloadedCount;
+          try {
+            final apps = await DeviceInspectionService.getInstalledApps();
+            final userApps = apps.where((a) => !a.isSystem);
+            var hc = 0;
+            var side = 0;
+            for (final app in userApps) {
+              final summary = AppPermissionsHelpers.summarizeApp(app);
+              if (summary.hasHighControl) hc++;
+              if (summary.isSideloaded) side++;
+            }
+            highControlCount = hc;
+            sideloadedCount = side;
+          } catch (_) {
+            // Keep checkup score based on native posture if app list is blocked.
+          }
+          checkup = DeviceCheckupHelpers.evaluate(
+            nativeCheckup: native,
+            highControlAppsCount: highControlCount,
+            sideloadedAppsCount: sideloadedCount,
+          );
         }
       } catch (_) {
         checkup = null;

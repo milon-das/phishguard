@@ -3,12 +3,28 @@ import 'package:cybersecurity_toolkit/app.dart';
 
 void main() {
   group('QrPayloadHelpers.inspect', () {
-    test('blocks javascript, data, intent, and file QR schemes', () {
+    test('blocks javascript, vbscript, data, intent, content, smb, and file QR schemes', () {
       for (final payload in [
         'javascript:alert(1)',
+        'vbscript:msgbox(1)',
         'data:text/html;base64,PHNjcmlwdD4=',
         'intent://scan/#Intent;scheme=app;end',
+        'content://com.android.contacts/data',
+        'smb://evil.local/share',
         'file:///etc/passwd',
+      ]) {
+        final parsed = QrPayloadHelpers.inspect(payload);
+        expect(parsed.type, QrPayloadType.dangerousScheme, reason: payload);
+        expect(parsed.riskLevel, 'danger', reason: payload);
+        expect(parsed.allowDirectOpen, isFalse, reason: payload);
+      }
+    });
+
+    test('blocks USSD and call-forwarding tel: codes', () {
+      for (final payload in [
+        'tel:*21*1234567890#',
+        'tel:%2A67%2A1234567890%23',
+        'tel:#31#5551234',
       ]) {
         final parsed = QrPayloadHelpers.inspect(payload);
         expect(parsed.type, QrPayloadType.dangerousScheme, reason: payload);

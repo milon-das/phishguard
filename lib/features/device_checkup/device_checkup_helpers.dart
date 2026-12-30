@@ -291,8 +291,8 @@ class DeviceCheckupHelpers {
         id: 'integrity',
         title: 'Basic device integrity signal triggered',
         summary: suPresent
-            ? 'A root (`su`) binary was found in a common system path. Rooted devices bypass Android app sandboxing.'
-            : 'This device reports a `test-keys` build (common on emulators or custom ROMs).',
+            ? 'A root (su) binary was found in a common system path. Rooted devices bypass Android app sandboxing.'
+            : 'This device reports a "test-keys" build (common on emulators or custom ROMs).',
         status: CheckupItemStatus.warn,
       ));
     } else {

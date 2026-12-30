@@ -906,19 +906,29 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
         possibleEvilTwin: twinAnalysis.possibleEvilTwin,
       );
 
-      await HistoryManager.saveHistoryItem(
-        HistoryItem(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
-          type: 'WiFi Security',
-          name: assessment.ssid,
-          verdict: assessment.strengthLabel,
-          detectionStats:
-              '${assessment.securityProtocol} • Security rating ${assessment.score}/100',
-          timestamp: DateTime.now(),
-          cacheUntil: DateTime.now(),
-          fullData: assessment.toJson(),
-        ),
-      );
+      final statsLine =
+          '${assessment.securityProtocol} • Security rating ${assessment.score}/100';
+      final recentHistory = await HistoryManager.loadHistory();
+      final isDuplicateRecent = recentHistory.isNotEmpty &&
+          recentHistory.first.type == 'WiFi Security' &&
+          recentHistory.first.name == assessment.ssid &&
+          recentHistory.first.verdict == assessment.strengthLabel &&
+          recentHistory.first.detectionStats == statsLine &&
+          DateTime.now().difference(recentHistory.first.timestamp).inMinutes < 30;
+      if (!isDuplicateRecent) {
+        await HistoryManager.saveHistoryItem(
+          HistoryItem(
+            id: DateTime.now().microsecondsSinceEpoch.toString(),
+            type: 'WiFi Security',
+            name: assessment.ssid,
+            verdict: assessment.strengthLabel,
+            detectionStats: statsLine,
+            timestamp: DateTime.now(),
+            cacheUntil: DateTime.now(),
+            fullData: assessment.toJson(),
+          ),
+        );
+      }
 
       final rememberedPassword =
           await _readRememberedWifiPassword(assessment.ssid);

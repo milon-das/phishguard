@@ -25,13 +25,9 @@ class _ScanQRPageState extends State<ScanQRPage> {
     super.dispose();
   }
 
-  void _handleDetection(BarcodeCapture capture) {
-    if (_scannedText != null) return;
-    final barcodes = capture.barcodes;
-    if (barcodes.isEmpty) return;
-    final value = barcodes.first.rawValue?.trim();
-    if (value == null || value.isEmpty) return;
-
+  void _showPayload(String rawValue) {
+    final value = rawValue.trim();
+    if (value.isEmpty) return;
     _controller.stop();
     final parsed = QrPayloadHelpers.inspect(value);
     setState(() {
@@ -39,7 +35,105 @@ class _ScanQRPageState extends State<ScanQRPage> {
       _parsed = parsed;
       _scannedIsUrl = parsed.type == QrPayloadType.url;
       _revealWifiPassword = false;
+      _checkResult = null;
+      _isChecking = false;
+      _usedCache = false;
     });
+  }
+
+  void _handleDetection(BarcodeCapture capture) {
+    if (_scannedText != null) return;
+    final barcodes = capture.barcodes;
+    if (barcodes.isEmpty) return;
+    final value = barcodes.first.rawValue?.trim();
+    if (value == null || value.isEmpty) return;
+    _showPayload(value);
+  }
+
+  Future<void> _scanFromGallery() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(type: FileType.image);
+      final path = picked?.files.single.path;
+      if (path == null || path.isEmpty) return;
+      final capture = await _controller.analyzeImage(path);
+      final value = capture?.barcodes.firstOrNull?.rawValue?.trim();
+      if (!mounted) return;
+      if (value == null || value.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No QR code found in that image.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
+      }
+      _showPayload(value);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not scan QR from that image.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _checkManualQrText() async {
+    final controller = TextEditingController();
+    final submitted = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: CyberPalette.surface,
+        title: const Text(
+          'Inspect QR Text',
+          style: TextStyle(color: CyberPalette.textPrimary),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Paste raw QR text (link, WIFI:, upi://, tel:, or text) to inspect safely without opening it.',
+              style: TextStyle(color: CyberPalette.textSecondary, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              maxLines: 3,
+              autofocus: true,
+              style: const TextStyle(color: CyberPalette.textPrimary, fontSize: 13),
+              decoration: const InputDecoration(
+                hintText: 'Paste QR content here...',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              final data = await Clipboard.getData(Clipboard.kTextPlain);
+              if (data?.text != null && data!.text!.trim().isNotEmpty) {
+                controller.text = data.text!.trim();
+              }
+            },
+            child: const Text('Paste'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('Inspect'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (submitted != null && submitted.trim().isNotEmpty && mounted) {
+      _showPayload(submitted);
+    }
   }
 
   Color _verdictColor(String verdict) {
@@ -225,13 +319,47 @@ class _ScanQRPageState extends State<ScanQRPage> {
             ],
           ),
         ),
+        Positioned(
+          left: 20,
+          right: 20,
+          bottom: 28,
+          child: SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: CyberPalette.background.withOpacity(0.84),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: CyberPalette.outline),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _scanFromGallery,
+                      icon: const Icon(Icons.image_outlined, size: 18),
+                      label: const Text('From Image', style: TextStyle(fontSize: 12.5)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _checkManualQrText,
+                      icon: const Icon(Icons.content_paste_search_rounded, size: 18),
+                      label: const Text('Paste Text', style: TextStyle(fontSize: 12.5)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
 
   Widget _buildResultPage() {
     final verdict = _checkResult?['verdict'] as String?;
-    final confidence = (_checkResult?['confidence'] ?? 0.0) as double;
     final methodUsed = _checkResult?['method_used'] as String?;
     final details = _checkResult?['details'] as String? ?? '';
 
@@ -496,7 +624,7 @@ class _ScanQRPageState extends State<ScanQRPage> {
                       ),
                       const SizedBox(height: 4),
                       const Text(
-                        'VirusTotal is checked first; ML runs only as fallback',
+                        'Checking VirusTotal, Safe Browsing, URLhaus & urlscan.io',
                         style: TextStyle(color: Colors.white38, fontSize: 12),
                         textAlign: TextAlign.center,
                       ),

@@ -92,8 +92,11 @@ class QrPayloadHelpers {
 
     // 1. Blocked / dangerous execution schemes
     if (lower.startsWith('javascript:') ||
+        lower.startsWith('vbscript:') ||
         lower.startsWith('data:') ||
         lower.startsWith('intent:') ||
+        lower.startsWith('content:') ||
+        lower.startsWith('smb://') ||
         lower.startsWith('file:')) {
       return ParsedQrPayload(
         type: QrPayloadType.dangerousScheme,
@@ -239,7 +242,24 @@ class QrPayloadHelpers {
 
     // 6. Phone / SMS / Email
     if (lower.startsWith('tel:')) {
-      final number = raw.substring(4);
+      final number = raw.substring(4).trim();
+      final decodedNumber = Uri.decodeComponent(number);
+      final isUssd = decodedNumber.startsWith('*') ||
+          decodedNumber.startsWith('#') ||
+          decodedNumber.contains('#');
+      if (isUssd) {
+        return ParsedQrPayload(
+          type: QrPayloadType.dangerousScheme,
+          title: 'Blocked USSD / Call-Forward Code',
+          riskLevel: 'danger',
+          raw: raw,
+          summary: 'Carrier command code: $decodedNumber',
+          warnings: const [
+            'This QR tries to dial a hidden carrier/USSD code (often used to forward calls/OTPs or trigger hidden phone actions). Do NOT dial it.',
+          ],
+          allowDirectOpen: false,
+        );
+      }
       return ParsedQrPayload(
         type: QrPayloadType.phoneCall,
         title: 'Phone Call Request',

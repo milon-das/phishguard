@@ -496,7 +496,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                           const SizedBox(height: 12),
                           const Text(
-                            'Add your VirusTotal API key to check URLs against 70+ security vendors',
+                            'Add your VirusTotal API key to check URLs and files against 70+ security vendors',
                             style: TextStyle(
                               color: Colors.white70,
                               fontSize: 13,
