@@ -30,6 +30,7 @@ try:
         PAPER_BENCHMARK_AUC,
         Ember2024Service,
     )
+    from .share_signaling import router as share_signaling_router
 except ImportError:
     from ember_service import (
         DEFAULT_MALICIOUS_THRESHOLD,
@@ -38,6 +39,7 @@ except ImportError:
         PAPER_BENCHMARK_AUC,
         Ember2024Service,
     )
+    from share_signaling import router as share_signaling_router
 
 MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "32"))
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
@@ -81,6 +83,8 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
+app.include_router(share_signaling_router)
+
 
 class FileScanResponse(BaseModel):
     filename: str
@@ -122,6 +126,8 @@ async def root():
             "health": "GET /health",
             "models": "GET /models",
             "check_file": "POST /check-file",
+            "share_ice_config": "GET /share/ice-config",
+            "share_signaling": "WS /ws/share/{room_id}?role=sender|receiver",
         },
     }
 
