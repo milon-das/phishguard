@@ -301,8 +301,23 @@ class EmberNativeEngine {
       });
     }
 
-    // 2. Double extension check
-    final stripped = clean.startsWith('.') ? clean.substring(1) : clean;
+    // 2. Trailing dot / whitespace bypass check (Windows/parser discrepancy trick)
+    final bool hasTrailingDotOrSpace =
+        RegExp(r'[\s\.]+$').hasMatch(fileName);
+    final normalized = clean.replaceAll(RegExp(r'[\s\.]+$'), '');
+    if (hasTrailingDotOrSpace && normalized.contains('.')) {
+      warnings.add({
+        'name': 'Trailing Dot or Space Trick',
+        'severity': 'high',
+        'detail':
+            'This filename ends with extra dots or spaces, a classic trick used to hide the real file extension from scanners.',
+      });
+    }
+
+    // 3. Double extension check (run on normalized name!)
+    final stripped = normalized.startsWith('.')
+        ? normalized.substring(1)
+        : normalized;
     final parts = stripped.toLowerCase().split('.');
     final String finalExt = parts.length >= 2 ? parts.last.trim() : '';
     final String prevExt =
@@ -320,7 +335,7 @@ class EmberNativeEngine {
       });
     }
 
-    // 3. Magic-byte vs extension mismatch
+    // 4. Magic-byte vs extension mismatch
     final expected = _expectedExtensionsForType[realFileType];
     final bool extensionSpoofed = expected != null &&
         finalExt.isNotEmpty &&
@@ -339,7 +354,11 @@ class EmberNativeEngine {
       'double_extension_detected': doubleExtension,
       'extension_spoofed': extensionSpoofed,
       'rtlo_detected': rtloDetected,
-      'deception_detected': doubleExtension || extensionSpoofed || rtloDetected,
+      'trailing_dot_or_space': hasTrailingDotOrSpace,
+      'deception_detected': doubleExtension ||
+          extensionSpoofed ||
+          rtloDetected ||
+          (hasTrailingDotOrSpace && _dangerousExtensions.contains(finalExt)),
       'real_file_type': realFileType,
       'filename_extension': finalExt,
       'deception_warnings': warnings,
@@ -375,7 +394,7 @@ class EmberNativeEngine {
       return 'PE'; // Windows executable — route to Render backend (pefile + signify)
     }
 
-    final lower = fileName.toLowerCase();
+    final lower = fileName.trim().replaceAll(RegExp(r'[\s\.]+$'), '').toLowerCase();
     if (lower.endsWith('.apk') ||
         lower.endsWith('.xapk') ||
         lower.endsWith('.apks')) {
@@ -402,15 +421,26 @@ class EmberNativeEngine {
   static Future<bool> _looksLikeApkZip(File file) async {
     try {
       final len = await file.length();
-      // Check tail 64 KB (where ZIP central directory sits) for AndroidManifest.xml / classes.dex
-      final readLen = len < 65536 ? len : 65536;
       final raf = await file.open();
       try {
-        await raf.setPosition(len - readLen);
-        final tail = await raf.read(readLen);
-        final text = latin1.decode(tail, allowInvalid: true);
-        return text.contains('AndroidManifest.xml') ||
-            text.contains('classes.dex');
+        // 1. Check first 64 KB (ZIP local file headers)
+        final headLen = len < 65536 ? len : 65536;
+        final head = await raf.read(headLen);
+        final headText = latin1.decode(head, allowInvalid: true);
+        if (headText.contains('AndroidManifest.xml') ||
+            headText.contains('classes.dex')) {
+          return true;
+        }
+        // 2. Check tail 256 KB (ZIP central directory for large APKs)
+        if (len > headLen) {
+          final tailLen = len < 262144 ? len : 262144;
+          await raf.setPosition(len - tailLen);
+          final tail = await raf.read(tailLen);
+          final tailText = latin1.decode(tail, allowInvalid: true);
+          return tailText.contains('AndroidManifest.xml') ||
+              tailText.contains('classes.dex');
+        }
+        return false;
       } finally {
         await raf.close();
       }

@@ -1,0 +1,229 @@
+appId: com.example.flutter_application_2
+name: File Scanner Adversarial & Corner-Case Suite (All 8 Cases)
+---
+# 1. Empty 0-byte file -> clean error, zero crash
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "empty_zero.apk"
+    timeout: 15000
+- tapOn: "empty_zero.apk"
+- tapOn:
+    text: "SELECT"
+    optional: true
+- extendedWaitUntil:
+    visible: "Scan Attachment"
+    timeout: 10000
+- assertNotVisible: "Threats Detected"
+- takeScreenshot: 11_case1_empty_file_clean
+
+# 2. Large disguised APK (123 KB, manifest outside last 64 KB!)
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "large_disguised.jpg"
+    timeout: 15000
+- tapOn: "large_disguised.jpg"
+- tapOn:
+    text: "SELECT"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Only.*|.*Disguised.*"
+    timeout: 25000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Disguised.*"
+    timeout: 25000
+- scrollUntilVisible:
+    element:
+      text: "(?s).*Spoofed File Type.*"
+    direction: DOWN
+    timeout: 10000
+- takeScreenshot: 11_case2_large_disguised_apk
+
+# 3. Disguised Windows PE (`MZ` header) renamed to `.jpg` -> Render cloud pefile + spoof guard
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "fake_pic_pe.jpg"
+    timeout: 15000
+- tapOn: "fake_pic_pe.jpg"
+- tapOn:
+    text: "SELECT"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Only.*|.*Disguised.*"
+    timeout: 45000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Disguised.*"
+    timeout: 60000
+- scrollUntilVisible:
+    element:
+      text: "(?s).*Spoofed File Type.*"
+    direction: DOWN
+    timeout: 10000
+- takeScreenshot: 11_case3_fake_pe_cloud
+
+# 4. Real RTLO Unicode spoofing (displays as bonus_kpa.pdf in Android Files!)
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*bonus_.*"
+    timeout: 15000
+- tapOn:
+    text: "(?s).*bonus_.*"
+- tapOn:
+    text: "SELECT"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Only.*|.*Disguised.*"
+    timeout: 25000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Disguised.*"
+    timeout: 25000
+- scrollUntilVisible:
+    element:
+      text: "(?s).*RTLO.*"
+    direction: DOWN
+    timeout: 10000
+- takeScreenshot: 11_case4_rtlo_spoof
+
+# 5. Trailing-dot double extension (`invoice.pdf.exe.`) -> cloud PE + trailing dot + double ext
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "invoice.pdf.exe."
+    timeout: 15000
+- tapOn: "invoice.pdf.exe."
+- tapOn:
+    text: "SELECT"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Only.*|.*Disguised.*"
+    timeout: 45000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Disguised.*"
+    timeout: 60000
+- scrollUntilVisible:
+    element:
+      text: "(?s).*Trailing Dot.*"
+    direction: DOWN
+    timeout: 10000
+- takeScreenshot: 11_case5_trailing_dot_pe
+
+# 6. Corrupt/truncated PDF (25 B) -> zero C11 crash!
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "corrupt_trunc.pdf"
+    timeout: 15000
+- tapOn: "corrupt_trunc.pdf"
+- tapOn:
+    text: "SELECT"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Only.*|.*EMBER2024 Layer 2.*"
+    timeout: 25000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible: "EMBER2024 Layer 2"
+    timeout: 25000
+- takeScreenshot: 11_case6_corrupt_pdf_no_crash
+
+# 7. Corrupt/truncated ELF (11 B) -> zero C11 crash!
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "corrupt_trunc.elf"
+    timeout: 15000
+- tapOn: "corrupt_trunc.elf"
+- tapOn:
+    text: "SELECT"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Only.*|.*EMBER2024 Layer 2.*"
+    timeout: 25000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible: "EMBER2024 Layer 2"
+    timeout: 25000
+- takeScreenshot: 11_case7_corrupt_elf_no_crash
+
+# 8. Hash tab invalid input validation
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Enter Hash.*"
+- tapOn: "e.g., a1b2c3d4e5f6..."
+- inputText: "not_a_real_hash"
+- hideKeyboard
+- tapOn: "Scan Hash"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Invalid hash format.*"
+    timeout: 8000
+- takeScreenshot: 11_case8_hash_validation

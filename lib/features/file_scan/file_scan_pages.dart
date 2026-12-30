@@ -41,6 +41,10 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
       }
 
       String fileName = file.path.split('/').last;
+      final size = await file.length();
+      if (size == 0) {
+        throw const FormatException('This file is empty (0 bytes) and cannot be scanned.');
+      }
 
       // Calculate SHA-256 as a stream so large files are not loaded into RAM.
       final sha256Hash = await _airHashFile(file);
@@ -90,6 +94,10 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
 
         File file = File(pickedFile.path!);
         String fileName = pickedFile.name;
+        final size = await file.length();
+        if (size == 0) {
+          throw const FormatException('This file is empty (0 bytes) and cannot be scanned.');
+        }
 
         // Calculate SHA-256 as a stream so large files are not loaded into RAM.
         final sha256Hash = await _airHashFile(file);
@@ -766,11 +774,17 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
             ),
           );
 
-          final cachedEmber =
+          final cachedEmberRaw =
               cachedResult.fullData?['ember_result'] as Map<String, dynamic>?;
+          final Map<String, dynamic>? cachedEmber = cachedEmberRaw != null
+              ? EmberFileService.attachDeceptionCheck(cachedEmberRaw, fileName)
+              : null;
+          final bool deceptionOnRename =
+              cachedEmber?['deception_detected'] == true;
 
           if (widget.onScanComplete != null) {
-            final isSafe = cachedResult.verdict.toLowerCase() == 'safe';
+            final isSafe = !deceptionOnRename &&
+                cachedResult.verdict.toLowerCase() == 'safe';
             widget.onScanComplete!(isSafe);
           }
 
@@ -943,6 +957,34 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
         file: file,
       );
     } on SocketException {
+      if (file != null) {
+        final emberResult = await _runEmberLayer2(file, fileName);
+        if (emberResult != null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Offline — VirusTotal unreachable. Scanned privately on your device.',
+                ),
+                backgroundColor: Colors.blueGrey,
+                duration: Duration(seconds: 4),
+              ),
+            );
+          }
+          await _finalizeAndOpenResults(
+            sha256Hash: sha256Hash,
+            fileName: fileName,
+            vtPayload: const {},
+            hasUsableVt: false,
+            malicious: 0,
+            suspicious: 0,
+            totalEngines: 0,
+            emberResult: emberResult,
+            file: file,
+          );
+          return;
+        }
+      }
       setState(() {
         _isScanning = false;
       });
@@ -956,6 +998,34 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
         );
       }
     } on TimeoutException {
+      if (file != null) {
+        final emberResult = await _runEmberLayer2(file, fileName);
+        if (emberResult != null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'VirusTotal timed out. Scanned privately on your device.',
+                ),
+                backgroundColor: Colors.orange,
+                duration: Duration(seconds: 4),
+              ),
+            );
+          }
+          await _finalizeAndOpenResults(
+            sha256Hash: sha256Hash,
+            fileName: fileName,
+            vtPayload: const {},
+            hasUsableVt: false,
+            malicious: 0,
+            suspicious: 0,
+            totalEngines: 0,
+            emberResult: emberResult,
+            file: file,
+          );
+          return;
+        }
+      }
       setState(() {
         _isScanning = false;
       });
@@ -1134,7 +1204,7 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
               ),
               const SizedBox(height: 12),
               const Text(
-                'Layer 1: VirusTotal check (live upload only if you agree)\nLayer 2: EMBER2024 AI runs privately on your phone in ms',
+                'Layer 1: VirusTotal check (upload only if you agree)\nLayer 2: EMBER2024 AI runs privately on-device',
                 style: TextStyle(
                   color: Colors.white70,
                   fontSize: 13.5,
@@ -1228,40 +1298,45 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
               ),
               const SizedBox(height: 40),
               // Hash Input Field
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                decoration: BoxDecoration(
-                  color: CyberPalette.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: Colors.white24,
-                    width: 1,
-                  ),
+              TextField(
+                controller: _hashController,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontFamily: 'monospace',
                 ),
-                child: TextField(
-                  controller: _hashController,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
+                decoration: InputDecoration(
+                  hintText: 'e.g., a1b2c3d4e5f6...',
+                  hintStyle: const TextStyle(
+                    color: Colors.white38,
                     fontFamily: 'monospace',
                   ),
-                  decoration: const InputDecoration(
-                    hintText: 'e.g., a1b2c3d4e5f6...',
-                    hintStyle: TextStyle(
-                      color: Colors.white38,
-                      fontFamily: 'monospace',
-                    ),
-                    border: InputBorder.none,
-                    icon: Icon(
-                      Icons.tag,
-                      color: Colors.white54,
-                    ),
+                  filled: true,
+                  fillColor: CyberPalette.surface,
+                  prefixIcon: const Icon(
+                    Icons.tag,
+                    color: Colors.white54,
                   ),
-                  maxLines: 3,
-                  minLines: 1,
-                  enabled: !_isScanning,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 16,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: const BorderSide(color: Colors.white24),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: const BorderSide(color: CyberPalette.accent),
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: const BorderSide(color: Colors.white24),
+                  ),
                 ),
+                maxLines: 3,
+                minLines: 1,
+                enabled: !_isScanning,
               ),
               const SizedBox(height: 24),
               // Info box

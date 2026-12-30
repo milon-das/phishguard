@@ -45,7 +45,7 @@ class EmberFileService {
           onProgress: onProgress,
         );
         if (localResult != null) {
-          return _attachDeceptionCheck(localResult, uploadName);
+          return attachDeceptionCheck(localResult, uploadName);
         }
       } catch (e) {
         debugPrint('[EMBER2024] On-device scan unavailable, falling back to cloud: $e');
@@ -91,13 +91,16 @@ class EmberFileService {
 
     final result = decoded.map((key, value) => MapEntry(key.toString(), value));
     result['execution_mode'] = 'cloud_render';
-    return _attachDeceptionCheck(result, uploadName);
+    return attachDeceptionCheck(result, uploadName);
   }
 
-  static Map<String, dynamic> _attachDeceptionCheck(
-    Map<String, dynamic> result,
+  /// Re-evaluates deception flags (double extensions, RTLO, trailing dots,
+  /// magic-byte mismatch) even when reusing a cached SHA-256 scan result.
+  static Map<String, dynamic> attachDeceptionCheck(
+    Map<String, dynamic> rawResult,
     String fileName,
   ) {
+    final result = Map<String, dynamic>.from(rawResult);
     final realType = result['file_type']?.toString() ?? 'Unknown';
     final isSupported = result['is_supported_format'] is bool
         ? result['is_supported_format'] as bool
@@ -112,11 +115,17 @@ class EmberFileService {
 
     final warnings = (deception['deception_warnings'] as List?) ?? const [];
     if (warnings.isNotEmpty) {
-      final signals = List<dynamic>.from((result['signals'] as List?) ?? const []);
+      final existing = List<dynamic>.from((result['signals'] as List?) ?? const []);
+      final existingNames = existing
+          .whereType<Map>()
+          .map((e) => e['name']?.toString())
+          .toSet();
       for (final w in warnings.reversed) {
-        signals.insert(0, w);
+        if (w is Map && !existingNames.contains(w['name']?.toString())) {
+          existing.insert(0, w);
+        }
       }
-      result['signals'] = signals;
+      result['signals'] = existing;
 
       // Never allow a spoofed/double-extension file to stay marked "Safe" or "Unsupported"!
       final currentVerdict = result['verdict']?.toString() ?? 'Unknown';
