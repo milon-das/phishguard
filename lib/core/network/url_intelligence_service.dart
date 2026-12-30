@@ -247,6 +247,21 @@ class UrlIntelligenceService {
   // Tier 1 Providers: GSB, URLhaus, RDAP (free, no key!)
   // ---------------------------------------------------------------------------
 
+  static String _humanizeGsbThreat(String code) {
+    switch (code.toUpperCase()) {
+      case 'SOCIAL_ENGINEERING':
+        return 'Phishing / fake login page';
+      case 'MALWARE':
+        return 'Malware (harmful software)';
+      case 'UNWANTED_SOFTWARE':
+        return 'Unwanted or deceptive software';
+      case 'POTENTIALLY_HARMFUL_APPLICATION':
+        return 'Harmful mobile app';
+      default:
+        return code.replaceAll('_', ' ').toLowerCase();
+    }
+  }
+
   static Future<Map<String, dynamic>> _checkGoogleSafeBrowsing(
     String url,
     String? apiKey,
@@ -291,37 +306,49 @@ class UrlIntelligenceService {
           .timeout(const Duration(seconds: 12));
 
       if (resp.statusCode != 200) {
+        String reason = 'HTTP ${resp.statusCode} — check API key or quota.';
+        try {
+          final err = json.decode(resp.body);
+          final msg = err is Map && err['error'] is Map
+              ? err['error']['message']?.toString()
+              : null;
+          if (msg != null && msg.isNotEmpty) {
+            reason = msg;
+          }
+        } catch (_) {}
         return {
           'provider': 'Google Safe Browsing',
           'status': 'error',
           'verdict': 'unknown',
-          'detail': 'HTTP ${resp.statusCode} — check API key or quota.',
+          'detail': reason,
         };
       }
 
       final decoded = json.decode(resp.body);
       final matches = decoded is Map ? (decoded['matches'] as List?) : null;
       if (matches != null && matches.isNotEmpty) {
-        final types = matches
+        final rawTypes = matches
             .whereType<Map>()
             .map((m) => m['threatType']?.toString() ?? 'THREAT')
             .toSet()
-            .join(', ');
+            .toList();
+        final plainTypes = rawTypes.map(_humanizeGsbThreat).join(', ');
         return {
           'provider': 'Google Safe Browsing',
           'status': 'ok',
           'verdict': 'malicious',
-          'detail': 'Flagged for: $types',
-          'threat_types': types,
+          'detail': 'Blocked as: $plainTypes.',
+          'threat_types': rawTypes.join(', '),
+          'threat_labels': plainTypes,
         };
       }
       return {
         'provider': 'Google Safe Browsing',
         'status': 'ok',
         'verdict': 'clean',
-        'detail': 'No match in Google Safe Browsing lists.',
+        'detail': 'No match in Google phishing or malware lists.',
       };
-    } catch (e) {
+    } catch (_) {
       return {
         'provider': 'Google Safe Browsing',
         'status': 'error',
@@ -378,22 +405,54 @@ class UrlIntelligenceService {
 
       final queryStatus = decoded['query_status']?.toString() ?? '';
       if (queryStatus == 'ok') {
-        final threat = decoded['threat']?.toString() ?? 'malware_download';
+        final rawThreat = decoded['threat']?.toString() ?? 'malware_download';
+        final threatLabel = rawThreat.replaceAll('_', ' ');
         final urlStatus = decoded['url_status']?.toString() ?? 'listed';
-        final tags = (decoded['tags'] as List?)?.join(', ') ?? '';
+        final statusText = urlStatus == 'online'
+            ? 'currently active'
+            : (urlStatus == 'offline' ? 'now offline' : urlStatus);
+        final dateAddedRaw = decoded['date_added']?.toString() ?? '';
+        final shortDate = dateAddedRaw.length >= 10
+            ? dateAddedRaw.substring(0, 10)
+            : dateAddedRaw;
+        final tags = (decoded['tags'] as List?)
+                ?.map((e) => e.toString())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            const [];
+        final buffer = StringBuffer(
+          'Known $threatLabel ($statusText)',
+        );
+        if (shortDate.isNotEmpty) {
+          buffer.write(' • reported $shortDate');
+        }
+        if (tags.isNotEmpty) {
+          buffer.write(' • ${tags.take(3).join(', ')}');
+        }
         return {
           'provider': 'URLhaus (abuse.ch)',
           'status': 'ok',
           'verdict': 'malicious',
-          'detail':
-              'Listed as $threat ($urlStatus)${tags.isNotEmpty ? ' • $tags' : ''}',
+          'url_status': urlStatus,
+          'threat_label': threatLabel,
+          'date_added': dateAddedRaw,
+          'tags': tags,
+          'detail': '${buffer.toString()}.',
+        };
+      }
+      if (queryStatus == 'no_results') {
+        return {
+          'provider': 'URLhaus (abuse.ch)',
+          'status': 'ok',
+          'verdict': 'clean',
+          'detail': 'Not listed in active malware-download database.',
         };
       }
       return {
         'provider': 'URLhaus (abuse.ch)',
-        'status': 'ok',
-        'verdict': 'clean',
-        'detail': 'Not listed in URLhaus malware URL database.',
+        'status': 'error',
+        'verdict': 'unknown',
+        'detail': 'Lookup returned "$queryStatus".',
       };
     } catch (_) {
       return {
@@ -560,10 +619,18 @@ class UrlIntelligenceService {
       await Future.delayed(Duration(seconds: attempt == 1 ? 12 : 5));
 
       final pollResp = await http
-          .get(Uri.parse('https://urlscan.io/api/v1/result/$uuid/'))
+          .get(
+            Uri.parse('https://urlscan.io/api/v1/result/$uuid/'),
+            headers: {'API-Key': key},
+          )
           .timeout(const Duration(seconds: 20));
 
       if (pollResp.statusCode == 404) continue; // still running
+      if (pollResp.statusCode == 401 || pollResp.statusCode == 403) {
+        throw Exception(
+          'urlscan.io rejected result lookup (HTTP ${pollResp.statusCode}). Check your API key in Settings.',
+        );
+      }
       if (pollResp.statusCode != 200) continue;
 
       final data = json.decode(pollResp.body);
@@ -581,6 +648,15 @@ class UrlIntelligenceService {
       final brands = (overall['brands'] as List?)?.map((e) => e.toString()).toList() ?? [];
       final domains = (lists['domains'] as List?) ?? const [];
 
+      final finalDomain = page['domain']?.toString() ?? '';
+      final initialHost = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+      final initialReg = _registrableDomain(initialHost);
+      final finalReg = _registrableDomain(finalDomain.toLowerCase());
+      final redirected =
+          finalReg.isNotEmpty && initialReg.isNotEmpty && finalReg != initialReg;
+      final pageTitle = page['title']?.toString() ?? '';
+      final pageStatus = page['status']?.toString() ?? '';
+
       return {
         'provider': 'urlscan.io',
         'status': 'ok',
@@ -589,7 +665,10 @@ class UrlIntelligenceService {
         'malicious': isMalicious,
         'brands': brands,
         'final_url': page['url']?.toString() ?? url,
-        'final_domain': page['domain']?.toString() ?? '',
+        'final_domain': finalDomain,
+        'redirected': redirected,
+        'page_title': pageTitle,
+        'page_status': pageStatus,
         'ip': page['ip']?.toString() ?? '',
         'country': page['country']?.toString() ?? '',
         'asn_name': page['asnname']?.toString() ?? '',
@@ -598,10 +677,10 @@ class UrlIntelligenceService {
         'screenshot_url': task['screenshotURL']?.toString() ?? '',
         'report_url': resultPage ?? task['reportURL']?.toString() ?? '',
         'detail': isMalicious
-            ? 'Remote browser flagged this page as malicious (score $score).'
+            ? 'Remote browser flagged this page as dangerous (risk score $score/100).'
             : (score >= 40
-                ? 'Remote browser found suspicious behavior (score $score).'
-                : 'Remote browser loaded the page with no malicious verdict (score $score).'),
+                ? 'Remote browser noticed suspicious behavior (risk score $score/100).'
+                : 'Remote browser loaded the page with no malicious activity found (risk score $score/100).'),
       };
     }
 
@@ -619,6 +698,18 @@ class UrlIntelligenceService {
   // Parallel Quick Scan + Deterministic Verdict Aggregator
   // ---------------------------------------------------------------------------
 
+  static String buildProviderSignature({
+    String? virusTotalApiKey,
+    String? safeBrowsingApiKey,
+    String? urlhausAuthKey,
+  }) {
+    final active = <String>[];
+    if ((virusTotalApiKey ?? '').trim().isNotEmpty) active.add('vt');
+    if ((safeBrowsingApiKey ?? '').trim().isNotEmpty) active.add('gsb');
+    if ((urlhausAuthKey ?? '').trim().isNotEmpty) active.add('uh');
+    return active.isEmpty ? 'local' : active.join('+');
+  }
+
   static Future<Map<String, dynamic>> analyze({
     required String url,
     required String? virusTotalApiKey,
@@ -626,6 +717,12 @@ class UrlIntelligenceService {
     String? urlhausAuthKey,
     void Function(String message)? onProgress,
   }) async {
+    final providersSig = buildProviderSignature(
+      virusTotalApiKey: virusTotalApiKey,
+      safeBrowsingApiKey: safeBrowsingApiKey,
+      urlhausAuthKey: urlhausAuthKey,
+    );
+    final scannedAt = DateTime.now().toUtc().toIso8601String();
     onProgress?.call('Inspecting link structure & privacy...');
     final local = inspectLocally(url);
 
@@ -634,15 +731,18 @@ class UrlIntelligenceService {
       return {
         'url': url,
         'verdict': 'Unverified',
+        'verdict_headline': 'Kept Private on Your Device',
         'confidence': 0.0,
         'vt_result': null,
         'vt_status': 'private_address',
         'vt_message': 'Local/private address was not sent to external scanners.',
         'method_used': 'Local Privacy Guard',
+        'providers_signature': providersSig,
+        'scanned_at': scannedAt,
         'local_checks': local,
         'sources': const [],
         'recommended_actions': const [
-          'Only open local network links if you recognize the device.',
+          'Only open local network links if you recognize the device (like your Wi-Fi router).',
           'External threat databases cannot inspect private addresses.',
         ],
         'details':
@@ -742,6 +842,7 @@ class UrlIntelligenceService {
     final bool isVeryNewDomain = ageDays != null && ageDays < 14;
 
     String verdict;
+    String headline;
     String details;
     List<String> actions;
     final activeEngines = sources
@@ -751,10 +852,17 @@ class UrlIntelligenceService {
 
     if (gsbMalicious || uhMalicious || vtStrong) {
       verdict = 'Malicious';
+      headline = 'Danger — Do Not Open';
       final hitters = <String>[];
-      if (gsbMalicious) hitters.add('Google Safe Browsing');
-      if (uhMalicious) hitters.add('URLhaus');
-      if (vtStrong) hitters.add('VirusTotal (${vtMal + vtSusp}/$vtTotal)');
+      if (gsbMalicious) {
+        final lbl = gsb['threat_labels']?.toString() ?? 'dangerous site';
+        hitters.add('Google Safe Browsing ($lbl)');
+      }
+      if (uhMalicious) {
+        final lbl = gsbMalicious ? 'malware download' : (uh['threat_label']?.toString() ?? 'malware');
+        hitters.add('URLhaus ($lbl)');
+      }
+      if (vtStrong) hitters.add('VirusTotal (${vtMal + vtSusp}/$vtTotal vendors)');
       details = 'Flagged as dangerous by: ${hitters.join(', ')}.';
       actions = const [
         'Do not open this website.',
@@ -763,39 +871,43 @@ class UrlIntelligenceService {
       ];
     } else if (vtWeak || hasAtTrick || (isRawIp && isDirectDownload) || (isVeryNewDomain && isDirectDownload)) {
       verdict = 'Suspicious';
+      headline = 'Be Careful — Suspicious';
       final reasons = <String>[];
-      if (vtWeak) reasons.add('1 VirusTotal vendor flagged it');
-      if (hasAtTrick) reasons.add('hidden "@" redirect trick');
-      if (isRawIp && isDirectDownload) reasons.add('direct download from raw IP address');
-      if (isVeryNewDomain && isDirectDownload) reasons.add('brand-new domain ($ageDays days old) serving a direct download');
-      details = 'Suspicious signs found: ${reasons.join('; ')}.';
+      if (vtWeak) reasons.add('1 VirusTotal security vendor flagged it');
+      if (hasAtTrick) reasons.add('it uses a hidden "@" redirect trick');
+      if (isRawIp && isDirectDownload) reasons.add('it downloads a file directly from a bare IP address');
+      if (isVeryNewDomain && isDirectDownload) reasons.add('it is a brand-new domain ($ageDays days old) serving a direct download');
+      details = 'Warning signs found: ${reasons.join('; ')}.';
       actions = const [
-        'Verify with the sender using a separate channel before opening.',
+        'Verify with the sender using a separate phone call or app before opening.',
         'Do not enter sensitive information unless you are sure it is official.',
-        'Use Deep Browser Scan (urlscan.io) if you want to inspect the page safely.',
+        'Run Deep Browser Scan (urlscan.io) below if you want to inspect it safely.',
       ];
     } else if (hasCleanReputation) {
       verdict = 'Safe';
+      headline = 'No Known Threats Found';
       details =
           'No threats found by ${activeEngines.join(', ')}. '
-          'Remember: a clean lookup is helpful, not a 100% guarantee.';
+          'Remember: a clean check is helpful, not a 100% guarantee.';
       actions = const [
         'Double-check the domain spelling before signing in anywhere.',
         'Stay cautious if the page unexpectedly asks for passwords or payments.',
       ];
     } else {
       verdict = 'Unverified';
+      headline = 'Could Not Fully Check';
       details =
-          'No threat reputation service returned a result. Configure VirusTotal (and optionally Google Safe Browsing or URLhaus) in Settings for verified URL checks.';
+          'No threat reputation service returned a result. Configure VirusTotal, Google Safe Browsing, or URLhaus in Settings for verified URL checks.';
       actions = const [
         'Do not trust this link just because no warning appeared.',
-        'Add a free VirusTotal API key in Settings to enable reputation checks.',
+        'Check your internet connection and API keys in Settings, then try again.',
       ];
     }
 
     return {
       'url': url,
       'verdict': verdict,
+      'verdict_headline': headline,
       'confidence': hasCleanReputation || gsbMalicious || uhMalicious || vtStrong
           ? 1.0
           : 0.0,
@@ -805,6 +917,8 @@ class UrlIntelligenceService {
       'method_used': activeEngines.isNotEmpty
           ? activeEngines.join(' + ')
           : 'Local Checks Only',
+      'providers_signature': providersSig,
+      'scanned_at': scannedAt,
       'gsb_used': gsb['status'] == 'ok',
       'local_checks': local,
       'sources': sources,

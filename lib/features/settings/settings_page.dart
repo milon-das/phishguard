@@ -50,17 +50,37 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _saveOptionalUrlKeys() async {
-    await SecureSecrets.saveSafeBrowsingApiKey(_gsbKeyController.text);
-    await SecureSecrets.saveUrlhausAuthKey(_urlhausKeyController.text);
-    await SecureSecrets.saveUrlscanApiKey(_urlscanKeyController.text);
-    await _loadOptionalUrlKeys();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Optional URL scanner keys saved securely.'),
-        backgroundColor: Colors.green,
-      ),
-    );
+    try {
+      await SecureSecrets.saveSafeBrowsingApiKey(_gsbKeyController.text);
+      await SecureSecrets.saveUrlhausAuthKey(_urlhausKeyController.text);
+      await SecureSecrets.saveUrlscanApiKey(_urlscanKeyController.text);
+      await _loadOptionalUrlKeys();
+
+      final active = <String>[];
+      if (_gsbConfigured) active.add('Google Safe Browsing');
+      if (_urlhausConfigured) active.add('URLhaus');
+      if (_urlscanConfigured) active.add('urlscan.io');
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            active.isEmpty
+                ? 'Optional URL scanner keys cleared.'
+                : 'Saved securely: ${active.join(', ')}',
+          ),
+          backgroundColor: active.isEmpty ? Colors.orange : Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not save optional keys: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
   }
 
   Future<void> _loadOfflineModelStatus() async {
@@ -343,8 +363,11 @@ class _SettingsPageState extends State<SettingsPage> {
       obscureText: true,
       style: const TextStyle(color: Colors.white, fontSize: 13),
       decoration: InputDecoration(
-        labelText: label,
-        labelStyle: const TextStyle(color: Colors.white54, fontSize: 12),
+        labelText: configured ? '$label (Configured)' : label,
+        labelStyle: TextStyle(
+          color: configured ? Colors.greenAccent : Colors.white54,
+          fontSize: 12,
+        ),
         filled: true,
         fillColor: CyberPalette.background,
         prefixIcon: Icon(
@@ -352,6 +375,16 @@ class _SettingsPageState extends State<SettingsPage> {
           size: 18,
           color: configured ? Colors.greenAccent : Colors.white38,
         ),
+        suffixIcon: controller.text.isNotEmpty
+            ? IconButton(
+                tooltip: 'Clear',
+                icon: const Icon(Icons.close, size: 18, color: Colors.white54),
+                onPressed: () {
+                  controller.clear();
+                  setState(() {});
+                },
+              )
+            : null,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 12,
           vertical: 14,

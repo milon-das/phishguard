@@ -1,0 +1,91 @@
+appId: com.example.flutter_application_2
+name: Multi-source URL test cases (Safe + Phishing Test + Deep Browser Scan)
+---
+# Case 1: Live SAFE URL across VT + Google Safe Browsing + URLhaus + RDAP
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*URL Check.*"
+- tapOn: "https://example.com"
+- inputText: "https://www.wikipedia.org"
+- hideKeyboard
+- tapOn: "Check URL"
+- extendedWaitUntil:
+    visible: "URL Check Results"
+    timeout: 45000
+- assertVisible: "No Known Threats Found"
+- assertVisible: "SAFE"
+- assertVisible: "Recommended Action"
+- takeScreenshot: 08_case1_safe_top
+- scrollUntilVisible:
+    element: "Detection Sources"
+    direction: DOWN
+- scrollUntilVisible:
+    element: "URLhaus (abuse.ch)"
+    direction: DOWN
+- scrollUntilVisible:
+    element: "Domain Age (RDAP)"
+    direction: DOWN
+- takeScreenshot: 08_case1_safe_sources
+
+# Case 2: Official Google Safe Browsing Phishing Test URL (harmless test page)
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*URL Check.*"
+- tapOn: "https://example.com"
+- inputText: "http://testsafebrowsing.appspot.com/s/phishing.html"
+- hideKeyboard
+- tapOn: "Check URL"
+- extendedWaitUntil:
+    visible: "URL Check Results"
+    timeout: 45000
+- assertVisible: "Danger — Do Not Open"
+- assertVisible: "MALICIOUS"
+- assertVisible: "Recommended Action"
+- takeScreenshot: 08_case2_phishing_top
+- scrollUntilVisible:
+    element: "Google Safe Browsing"
+    direction: DOWN
+- assertVisible:
+    text: "(?s).*Phishing / fake login page.*"
+- takeScreenshot: 08_case2_phishing_sources_card
+- scrollUntilVisible:
+    element:
+      text: "(?s).*Advisory from Google Safe Browsing.*"
+    direction: DOWN
+- takeScreenshot: 08_case2_phishing_sources
+
+# Case 3: Opt-in Deep Browser Scan (urlscan.io unlisted) on https://example.com
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*URL Check.*"
+- tapOn: "https://example.com"
+- inputText: "https://example.com"
+- hideKeyboard
+- tapOn: "Check URL"
+- extendedWaitUntil:
+    visible: "URL Check Results"
+    timeout: 45000
+- scrollUntilVisible:
+    element: "Deep Browser Scan (urlscan.io)"
+    direction: DOWN
+- tapOn: "Deep Browser Scan (urlscan.io)"
+- extendedWaitUntil:
+    visible: "Run Scan"
+    timeout: 5000
+- tapOn: "Run Scan"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*risk score.*"
+    timeout: 75000
+- scrollUntilVisible:
+    element: "Open Full Report"
+    direction: DOWN
+- assertVisible: "Example Domain"
+- assertVisible: "Open Full Report"
+- takeScreenshot: 08_case3_urlscan_report
