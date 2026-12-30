@@ -87,8 +87,17 @@ class FileShareHistoryDetailPage extends StatelessWidget {
                   label: 'Resumed',
                   value: resumedBytes > 0 ? _airFormatBytes(resumedBytes) : 'No',
                 ),
-                const _AirHistoryRow(label: 'Internet used', value: 'No'),
-                const _AirHistoryRow(label: 'Encryption', value: 'ChaCha20-Poly1305'),
+                _AirHistoryRow(
+                  label: 'Network',
+                  value: data['connection_path']?.toString() ??
+                      (data['internet_used'] == true
+                          ? 'Direct P2P (Internet)'
+                          : 'Offline LAN'),
+                ),
+                _AirHistoryRow(
+                  label: 'Encryption',
+                  value: data['encryption']?.toString() ?? 'ChaCha20-Poly1305',
+                ),
                 const _AirHistoryRow(label: 'Integrity', value: 'SHA-256 verified'),
               ],
             ),
@@ -160,16 +169,16 @@ class _AirShareIntroCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Fast local transfer without cloud storage',
+                  'Live P2P encrypted file sharing — zero cloud storage',
                   style: TextStyle(
                     color: CyberPalette.textPrimary,
-                    fontSize: 17,
+                    fontSize: 16.5,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
                 SizedBox(height: 7),
                 Text(
-                  'Use the same Wi-Fi or one phone hotspot. Cybersecurity Toolkit pairs by QR, encrypts each block, and verifies the complete file before accepting it.',
+                  'Works on the same Wi-Fi, different Wi-Fi, or mobile data. Files stream directly between phones with double-layer encryption (DTLS 1.3 + X25519 + ChaCha20-Poly1305) and real-time SHA-256 verification.',
                   style: TextStyle(
                     color: CyberPalette.textSecondary,
                     fontSize: 12.5,

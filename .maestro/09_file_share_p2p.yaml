@@ -1,0 +1,29 @@
+appId: com.example.flutter_application_2
+name: Cross-network P2P File Share UI verification
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Share.*"
+- assertVisible: "Any Network"
+- assertVisible: "Offline LAN"
+- assertVisible: "Send"
+- assertVisible: "Receive"
+- takeScreenshot: 09_share_send_p2p
+- tapOn: "Receive"
+- assertVisible: "Scan sender QR"
+- assertVisible: "Paste Invite Code"
+- takeScreenshot: 09_share_receive_p2p
+- tapOn: "Send"
+- tapOn: "Offline LAN"
+- tapOn: "Any Network"
+- tapOn:
+    text: "How offline sharing works"
+- extendedWaitUntil:
+    visible: "How File Share works"
+    timeout: 5000
+- assertVisible: "Works across any network"
+- assertVisible: "Blind encrypted signaling"
+- assertVisible: "Double-layer E2EE + forward secrecy"
+- takeScreenshot: 09_share_how_it_works

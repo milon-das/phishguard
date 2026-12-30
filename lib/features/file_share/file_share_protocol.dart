@@ -711,6 +711,9 @@ Future<void> _airSaveTransferHistory({
   required Duration duration,
   required double averageBytesPerSecond,
   required int resumedBytes,
+  bool internetUsed = false,
+  String encryptionLabel = 'ChaCha20-Poly1305',
+  String? connectionPath,
 }) async {
   final now = DateTime.now();
   await HistoryManager.saveHistoryItem(
@@ -729,7 +732,9 @@ Future<void> _airSaveTransferHistory({
         'sha256': hash,
         'integrity_verified': true,
         'encrypted': true,
-        'internet_used': false,
+        'internet_used': internetUsed,
+        'encryption': encryptionLabel,
+        if (connectionPath != null) 'connection_path': connectionPath,
         'duration_ms': duration.inMilliseconds,
         'average_bytes_per_second': averageBytesPerSecond,
         'resumed_bytes': resumedBytes,

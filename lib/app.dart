@@ -26,6 +26,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:cryptography/cryptography.dart' hide Hmac;
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 
 part 'core/utils/virus_total_utils.dart';
 part 'core/theme/cyber_theme.dart';
@@ -49,5 +50,7 @@ part 'features/qr_scan/qr_scan_page.dart';
 part 'features/url_check/url_check_pages.dart';
 part 'features/file_scan/file_scan_pages.dart';
 part 'features/file_share/file_share_protocol.dart';
+part 'features/file_share/file_share_p2p.dart';
+part 'features/file_share/file_share_p2p_engine.dart';
 part 'features/file_share/file_share_page.dart';
 part 'features/file_share/file_share_widgets.dart';

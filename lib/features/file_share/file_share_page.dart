@@ -9,6 +9,13 @@ class OfflineFileSharePage extends StatefulWidget {
 
 class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
   _AirShareMode _mode = _AirShareMode.send;
+  bool _useInternetP2p = true;
+
+  _P2pSenderSession? _p2pSender;
+  _P2pReceiverSession? _p2pReceiver;
+  _P2pShareInvitation? _p2pSenderInvitation;
+  _P2pShareInvitation? _p2pReceiverInvitation;
+  String? _p2pConnectionPath;
 
   File? _sendFile;
   String? _sendFileName;
@@ -22,7 +29,7 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
   Timer? _sessionTimer;
   _AirShareInvitation? _senderInvitation;
   String? _qrPayload;
-  String _senderStatus = 'Choose one file to create a private offline session.';
+  String _senderStatus = 'Choose one file to start a private P2P session.';
   String? _senderApprovalCode;
   Completer<bool>? _senderApprovalCompleter;
   bool _sending = false;
@@ -58,6 +65,8 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
   void dispose() {
     _operation++;
     _cancelRequested = true;
+    unawaited(_p2pSender?.dispose());
+    unawaited(_p2pReceiver?.dispose());
     _senderApprovalCompleter?.complete(false);
     _senderApprovalCompleter = null;
     _sessionTimer?.cancel();
@@ -71,6 +80,25 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
   void _setMode(_AirShareMode mode) {
     if (_busy || _mode == mode) return;
     setState(() => _mode = mode);
+  }
+
+  void _setTransportMode(bool useInternetP2p) {
+    if (_busy || _useInternetP2p == useInternetP2p) return;
+    unawaited(_stopSender(clearSelection: false, updateUi: false));
+    unawaited(_p2pReceiver?.dispose());
+    _p2pReceiver = null;
+    setState(() {
+      _useInternetP2p = useInternetP2p;
+      _p2pConnectionPath = null;
+      _qrPayload = null;
+      _senderInvitation = null;
+      _p2pSenderInvitation = null;
+      _senderApprovalCode = null;
+      _senderComplete = false;
+      _senderStatus = useInternetP2p
+          ? 'Choose one file to share directly across any network.'
+          : 'Choose one file to create a private offline LAN session.';
+    });
   }
 
   Future<void> _prepareSendFile() async {
@@ -145,6 +173,11 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
     final fileName = _sendFileName;
     final hash = _sendHash;
     if (file == null || fileName == null || hash == null) return;
+
+    if (_useInternetP2p) {
+      await _startP2pSenderSession(operation, file, fileName, hash);
+      return;
+    }
 
     final localIp = await _airFindPrivateIpv4();
     if (!mounted || operation != _operation) return;
@@ -507,7 +540,118 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
     }
   }
 
+  Future<void> _startP2pSenderSession(
+    int operation,
+    File file,
+    String fileName,
+    String hash,
+  ) async {
+    final invitation = _P2pShareInvitation(
+      sessionId: _airBase64UrlEncode(_airRandomBytes(12)),
+      pskBytes: _airRandomBytes(32),
+      fileName: fileName,
+      fileSize: _sendFileSize,
+      sha256Hash: hash,
+      expiresAt: DateTime.now().add(_airShareSessionLifetime),
+    );
+    _p2pSenderInvitation = invitation;
+    _qrPayload = invitation.encode();
+    _p2pConnectionPath = null;
+    _senderStatus = 'Opening encrypted P2P signaling channel…';
+    if (mounted) setState(() {});
+
+    final session = _P2pSenderSession(
+      invitation: invitation,
+      file: file,
+      onStatus: (msg) {
+        if (!mounted || operation != _operation) return;
+        setState(() => _senderStatus = msg);
+      },
+      onPath: (path) {
+        if (!mounted || operation != _operation) return;
+        setState(() => _p2pConnectionPath = path);
+      },
+      onApprovalRequired: (code) {
+        if (!mounted || operation != _operation) return;
+        setState(() => _senderApprovalCode = code);
+      },
+      onProgress: (sent, progress, speed) {
+        if (!mounted || operation != _operation) return;
+        setState(() {
+          _sending = true;
+          _sentBytes = sent;
+          _sendProgress = progress;
+          _sendSpeed = speed;
+        });
+      },
+      onComplete: () {
+        if (!mounted || operation != _operation) return;
+        setState(() {
+          _sending = false;
+          _senderComplete = true;
+          _senderApprovalCode = null;
+          _qrPayload = null;
+          _sendProgress = 1;
+          _sentBytes = _sendFileSize;
+          _senderStatus =
+              'Transfer complete. Receiver verified SHA-256 over double-encrypted P2P.';
+        });
+      },
+      onFailed: (msg) {
+        if (!mounted || operation != _operation) return;
+        setState(() {
+          _sending = false;
+          _senderApprovalCode = null;
+          _qrPayload = null;
+          _senderStatus = msg;
+        });
+      },
+    );
+    _p2pSender = session;
+
+    _sessionTimer?.cancel();
+    _sessionTimer = Timer(_airShareSessionLifetime, () {
+      if (!mounted || operation != _operation || _sending) return;
+      unawaited(_stopSender(clearSelection: false));
+      setState(() {
+        _qrPayload = null;
+        _p2pSenderInvitation = null;
+        _senderStatus =
+            'This P2P invite expired. Tap Create new invite to continue.';
+      });
+    });
+
+    try {
+      await session.start();
+    } catch (error) {
+      if (!mounted || operation != _operation) return;
+      setState(() {
+        _sending = false;
+        _qrPayload = null;
+        _senderStatus = _friendlyShareError(error);
+      });
+    }
+  }
+
   void _answerApproval(bool approved) {
+    final p2p = _p2pSender;
+    if (p2p != null) {
+      p2p.answerApproval(approved);
+      if (!approved) {
+        setState(() {
+          _senderApprovalCode = null;
+          _senderStatus =
+              'Receiver rejected. Create a new invite when you are ready.';
+        });
+      } else {
+        setState(() {
+          _senderApprovalCode = null;
+          _sending = true;
+          _senderStatus = 'Approved! Streaming encrypted 64 KB blocks live…';
+        });
+      }
+      return;
+    }
     final completer = _senderApprovalCompleter;
     if (completer == null || completer.isCompleted) return;
     completer.complete(approved);
@@ -541,6 +685,9 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
   }) async {
     _cancelRequested = true;
     _operation++;
+    final p2p = _p2pSender;
+    _p2pSender = null;
+    if (p2p != null) await p2p.dispose();
     final approval = _senderApprovalCompleter;
     if (approval != null && !approval.isCompleted) approval.complete(false);
     _senderApprovalCompleter = null;
@@ -559,9 +706,11 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
         _senderApprovalCode = null;
         _qrPayload = null;
         _senderInvitation = null;
+        _p2pSenderInvitation = null;
+        _p2pConnectionPath = null;
         _senderStatus = clearSelection
-            ? 'Choose one file to create a private offline session.'
-            : 'Session stopped. Create a new QR to share this file again.';
+            ? 'Choose one file to start a private P2P session.'
+            : 'Session stopped. Create a new invite to share this file again.';
         if (clearSelection) {
           _sendFile = null;
           _sendFileName = null;
@@ -577,18 +726,23 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
     }
   }
 
-  Future<void> _scanReceiverCode() async {
-    if (_busy) return;
-    final raw = await Navigator.push<String>(
-      context,
-      MaterialPageRoute(builder: (_) => const _FileShareQrScannerPage()),
-    );
-    if (!mounted || raw == null) return;
-    try {
-      final invitation = _AirShareInvitation.parse(raw);
+  Future<void> _copyInviteCode() async {
+    final code = _qrPayload;
+    if (code == null || code.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: code));
+    _showMessage('Encrypted invite code copied. Send it to the receiver!');
+  }
+
+  void _applyScannedInvite(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith(_p2pQrPrefix)) {
+      final invite = _P2pShareInvitation.parse(trimmed);
       setState(() {
-        _receiverInvitation = invitation;
-        _receiverNonce = _airRandomBytes(16);
+        _useInternetP2p = true;
+        _p2pReceiverInvitation = invite;
+        _receiverInvitation = null;
+        _receiverNonce = null;
+        _p2pConnectionPath = null;
         _receiverApprovalCode = null;
         _receiverComplete = false;
         _receiveProgress = 0;
@@ -601,14 +755,202 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
         _receivedPublicCategory = null;
         _receiverResumeOffset = 0;
         _receiverStatus =
-            'Review the file details, then start the direct encrypted transfer.';
+            'Review the file details, then tap Receive securely to connect directly over P2P.';
       });
+      return;
+    }
+
+    final invitation = _AirShareInvitation.parse(trimmed);
+    setState(() {
+      _useInternetP2p = false;
+      _receiverInvitation = invitation;
+      _p2pReceiverInvitation = null;
+      _receiverNonce = _airRandomBytes(16);
+      _p2pConnectionPath = null;
+      _receiverApprovalCode = null;
+      _receiverComplete = false;
+      _receiveProgress = 0;
+      _receivedBytes = 0;
+      _receiveSpeed = 0;
+      _receivedFile = null;
+      _receivedPath = null;
+      _receivedPublicUri = null;
+      _receivedPublicMimeType = null;
+      _receivedPublicCategory = null;
+      _receiverResumeOffset = 0;
+      _receiverStatus =
+          'Review the file details, then start the direct encrypted LAN transfer.';
+    });
+  }
+
+  Future<void> _pasteInviteCode() async {
+    if (_busy) return;
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final prefill = clip?.text?.trim() ?? '';
+    if (prefill.startsWith(_p2pQrPrefix) ||
+        prefill.startsWith(_airShareQrPrefix)) {
+      try {
+        _applyScannedInvite(prefill);
+        return;
+      } catch (e) {
+        _showMessage(_friendlyShareError(e), error: true);
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    final controller = TextEditingController(text: prefill);
+    final entered = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CyberPalette.surface,
+        title: const Text(
+          'Paste Invite Code',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: TextField(
+          controller: controller,
+          maxLines: 4,
+          style: const TextStyle(color: Colors.white, fontSize: 12),
+          decoration: const InputDecoration(
+            hintText: 'cybersecurity-toolkit-share:v3:...',
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Load Invite'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (!mounted || entered == null || entered.isEmpty) return;
+    try {
+      _applyScannedInvite(entered);
     } catch (error) {
       _showMessage(_friendlyShareError(error), error: true);
     }
   }
 
+  Future<void> _scanReceiverCode() async {
+    if (_busy) return;
+    final raw = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const _FileShareQrScannerPage()),
+    );
+    if (!mounted || raw == null) return;
+    try {
+      _applyScannedInvite(raw);
+    } catch (error) {
+      _showMessage(_friendlyShareError(error), error: true);
+    }
+  }
+
+  Future<void> _startP2pReceive() async {
+    final invite = _p2pReceiverInvitation;
+    if (_busy || invite == null) return;
+    if (DateTime.now().isAfter(invite.expiresAt)) {
+      _showMessage('This P2P invite has expired. Request a new one.', error: true);
+      return;
+    }
+
+    final operation = ++_operation;
+    _cancelRequested = false;
+    setState(() {
+      _receiving = true;
+      _receiverComplete = false;
+      _receiveProgress = 0;
+      _receiveSpeed = 0;
+      _receivedBytes = 0;
+      _receiverResumeOffset = 0;
+      _receiverApprovalCode = null;
+      _p2pConnectionPath = null;
+      _receiverStatus = 'Connecting securely to sender across network…';
+    });
+
+    final session = _P2pReceiverSession(
+      invitation: invite,
+      onStatus: (msg) {
+        if (!mounted || operation != _operation) return;
+        setState(() => _receiverStatus = msg);
+      },
+      onPath: (path) {
+        if (!mounted || operation != _operation) return;
+        setState(() => _p2pConnectionPath = path);
+      },
+      onApprovalCode: (code) {
+        if (!mounted || operation != _operation) return;
+        setState(() => _receiverApprovalCode = code);
+      },
+      onProgress: (received, progress, speed) {
+        if (!mounted || operation != _operation) return;
+        setState(() {
+          _receivedBytes = received;
+          _receiveProgress = progress;
+          _receiveSpeed = speed;
+        });
+      },
+      onComplete: ({
+        required privateFile,
+        required published,
+        required savedPath,
+        required resumedBytes,
+        publishError,
+      }) {
+        if (!mounted || operation != _operation) return;
+        final isMedia =
+            published?.category == 'image' || published?.category == 'video';
+        setState(() {
+          _receiving = false;
+          _receiverComplete = true;
+          _receiverApprovalCode = null;
+          _receiveProgress = 1;
+          _receivedBytes = invite.fileSize;
+          _receiverResumeOffset = resumedBytes;
+          _receivedFile = privateFile;
+          _receivedPublicUri = published?.uri;
+          _receivedPublicMimeType = published?.mimeType;
+          _receivedPublicCategory = published?.category;
+          _receivedPath = savedPath;
+          _receiverStatus = published != null
+              ? (isMedia
+                  ? 'Saved to ${published.location} (verified SHA-256).'
+                  : 'Saved to ${published.location} (verified SHA-256).')
+              : 'Verified and saved inside app storage. ${_friendlyShareError(publishError ?? const FileSystemException('Storage publish skipped.'))}';
+        });
+      },
+      onFailed: (msg) {
+        if (!mounted || operation != _operation) return;
+        setState(() {
+          _receiving = false;
+          _receiverApprovalCode = null;
+          _receiverStatus = msg;
+        });
+      },
+    );
+    _p2pReceiver = session;
+    try {
+      await session.start();
+    } catch (e) {
+      if (!mounted || operation != _operation) return;
+      setState(() {
+        _receiving = false;
+        _receiverStatus = _friendlyShareError(e);
+      });
+    }
+  }
+
   Future<void> _startReceive() async {
+    if (_p2pReceiverInvitation != null) {
+      await _startP2pReceive();
+      return;
+    }
     final invitation = _receiverInvitation;
     final receiverNonce = _receiverNonce;
     if (_busy || invitation == null || receiverNonce == null) return;
@@ -993,6 +1335,9 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
     if (!_receiving) return;
     _cancelRequested = true;
     _operation++;
+    final p2p = _p2pReceiver;
+    _p2pReceiver = null;
+    if (p2p != null) unawaited(p2p.dispose());
     _receiverSocket?.destroy();
     _receiverSocket = null;
     setState(() {
@@ -1007,6 +1352,8 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
     if (_receiving) return;
     setState(() {
       _receiverInvitation = null;
+      _p2pReceiverInvitation = null;
+      _p2pConnectionPath = null;
       _receiverNonce = null;
       _receiverComplete = false;
       _receiverApprovalCode = null;
@@ -1014,7 +1361,7 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
       _receiveSpeed = 0;
       _receivedBytes = 0;
       _receiverResumeOffset = 0;
-      _receiverStatus = 'Scan the sender QR code to begin.';
+      _receiverStatus = 'Scan the sender QR or paste an invite code to begin.';
       _receivedFile = null;
       _receivedPath = null;
       _receivedPublicUri = null;
@@ -1036,13 +1383,15 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
 
   Future<void> _scanReceivedFile() async {
     File? file = _receivedFile;
+    final activeFileName =
+        _p2pReceiverInvitation?.fileName ?? _receiverInvitation?.fileName;
     try {
       if ((file == null || !await file.exists()) &&
           _receivedPublicUri != null &&
-          _receiverInvitation != null) {
+          activeFileName != null) {
         file = await _AirMediaStore.copyPublishedFileForScan(
           uri: _receivedPublicUri!,
-          fileName: _receiverInvitation!.fileName,
+          fileName: activeFileName,
         );
       }
       if (file == null || !await file.exists()) {
@@ -1123,7 +1472,9 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
             padding: const EdgeInsets.fromLTRB(18, 18, 18, 32),
             children: [
               const _AirShareIntroCard(),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
+              _buildTransportSelector(),
+              const SizedBox(height: 12),
               _buildModeSelector(),
               const SizedBox(height: 16),
               if (_mode == _AirShareMode.send)
@@ -1135,6 +1486,71 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildTransportSelector() {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: CyberPalette.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: CyberPalette.outline.withOpacity(0.55)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _AirModeButton(
+              selected: _useInternetP2p,
+              icon: Icons.public_rounded,
+              label: 'Any Network',
+              onTap: _busy ? null : () => _setTransportMode(true),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _AirModeButton(
+              selected: !_useInternetP2p,
+              icon: Icons.wifi_tethering_rounded,
+              label: 'Offline LAN',
+              onTap: _busy ? null : () => _setTransportMode(false),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPathBadge(String path) {
+    final isRelay = path.contains('Relay');
+    final color = isRelay ? Colors.amberAccent : Colors.greenAccent;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.4)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isRelay ? Icons.swap_calls_rounded : Icons.bolt_rounded,
+            size: 15,
+            color: color,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            path,
+            style: TextStyle(
+              color: color,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1246,14 +1662,27 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  const Text(
-                    'QR expires after 10 minutes and works for one receiver.',
+                  Text(
+                    _useInternetP2p
+                        ? 'Works on same Wi-Fi, different Wi-Fi, or mobile data. Expires in 10 minutes.'
+                        : 'QR expires after 10 minutes and works for one offline receiver.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
+                    style: const TextStyle(
                       color: CyberPalette.textSecondary,
                       fontSize: 12,
                     ),
                   ),
+                  if (_useInternetP2p) ...[
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _copyInviteCode,
+                        icon: const Icon(Icons.copy_rounded, size: 18),
+                        label: const Text('Copy Invite Code'),
+                      ),
+                    ),
+                  ],
                 ] else if (!_senderComplete) ...[
                   const SizedBox(height: 4),
                   SizedBox(
@@ -1261,9 +1690,15 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
                     child: OutlinedButton.icon(
                       onPressed: _busy ? null : _createNewQr,
                       icon: const Icon(Icons.qr_code_2_rounded),
-                      label: const Text('Create new QR'),
+                      label: Text(_useInternetP2p
+                          ? 'Create new invite'
+                          : 'Create new QR'),
                     ),
                   ),
+                ],
+                if (_p2pConnectionPath != null) ...[
+                  const SizedBox(height: 12),
+                  _buildPathBadge(_p2pConnectionPath!),
                 ],
                 if (_senderApprovalCode != null) ...[
                   const SizedBox(height: 16),
@@ -1279,7 +1714,9 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
                   _AirTransferProgress(
                     title: _senderComplete
                         ? 'Receiver verified'
-                        : 'Sending locally',
+                        : (_useInternetP2p
+                            ? 'Streaming encrypted P2P'
+                            : 'Sending locally'),
                     progress: _sendProgress,
                     currentBytes: _sentBytes,
                     totalBytes: _sendFileSize,
@@ -1318,14 +1755,20 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
   }
 
   Widget _buildReceiveView() {
-    final invitation = _receiverInvitation;
+    final p2pInvite = _p2pReceiverInvitation;
+    final lanInvite = _receiverInvitation;
+    final hasInvite = p2pInvite != null || lanInvite != null;
+    final fileName = p2pInvite?.fileName ?? lanInvite?.fileName ?? '';
+    final fileSize = p2pInvite?.fileSize ?? lanInvite?.fileSize ?? 0;
+    final fileHash = p2pInvite?.sha256Hash ?? lanInvite?.sha256Hash ?? '';
+
     return Column(
       children: [
         _AirSharePanel(
           step: '1',
-          title: 'Scan sender QR',
+          title: 'Scan QR or paste invite',
           subtitle:
-              'The QR carries a one-time local address and encryption key.',
+              'Works in the same room or across different Wi-Fi and mobile networks.',
           child: Column(
             children: [
               SizedBox(
@@ -1333,24 +1776,31 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
                 child: ElevatedButton.icon(
                   onPressed: _busy ? null : _scanReceiverCode,
                   icon: const Icon(Icons.qr_code_scanner_rounded),
-                  label: Text(invitation == null
-                      ? 'Scan sender QR'
-                      : 'Scan a different QR'),
+                  label: Text(hasInvite ? 'Scan a different QR' : 'Scan sender QR'),
                 ),
               ),
-              if (invitation != null) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : _pasteInviteCode,
+                  icon: const Icon(Icons.content_paste_rounded),
+                  label: const Text('Paste Invite Code'),
+                ),
+              ),
+              if (hasInvite) ...[
                 const SizedBox(height: 14),
                 _AirFileSummary(
                   icon: Icons.download_for_offline_rounded,
-                  fileName: invitation.fileName,
-                  fileSize: invitation.fileSize,
-                  hash: invitation.sha256Hash,
+                  fileName: fileName,
+                  fileSize: fileSize,
+                  hash: fileHash,
                 ),
               ],
             ],
           ),
         ),
-        if (invitation != null) ...[
+        if (hasInvite) ...[
           const SizedBox(height: 14),
           _AirSharePanel(
             step: '2',
@@ -1358,6 +1808,7 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
             subtitle: _receiverStatus,
             child: Column(
               children: [
+                if (_p2pConnectionPath != null) _buildPathBadge(_p2pConnectionPath!),
                 if (_receiverApprovalCode != null)
                   _AirApprovalCard(
                     code: _receiverApprovalCode!,
@@ -1368,10 +1819,12 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
                   _AirTransferProgress(
                     title: _receiverComplete
                         ? 'Integrity verified'
-                        : 'Receiving locally',
+                        : (p2pInvite != null
+                            ? 'Receiving & decrypting live'
+                            : 'Receiving locally'),
                     progress: _receiveProgress,
                     currentBytes: _receivedBytes,
-                    totalBytes: invitation.fileSize,
+                    totalBytes: fileSize,
                     speed: _receiveSpeed,
                     complete: _receiverComplete,
                     resumedBytes: _receiverResumeOffset,
@@ -1477,34 +1930,34 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
               ),
               SizedBox(height: 14),
               _AirInfoRow(
-                icon: Icons.wifi_tethering_rounded,
-                title: 'Local connection only',
+                icon: Icons.public_rounded,
+                title: 'Works across any network',
                 text:
-                    'Both phones use the same Wi-Fi or one phone hotspot. Internet, cloud storage and external servers are not used.',
+                    'Send live on the same Wi-Fi, different Wi-Fi, or 4G/5G using WebRTC P2P. Zero files are ever uploaded or stored on any server.',
               ),
               _AirInfoRow(
-                icon: Icons.qr_code_2_rounded,
-                title: 'Optical pairing',
+                icon: Icons.visibility_off_rounded,
+                title: 'Blind encrypted signaling',
                 text:
-                    'The QR code carries a one-time address, token and session key. The sender still approves a matching 6-digit code.',
+                    'Only tiny encrypted handshake packets pass through the signaling relay to connect the two phones — even the relay cannot read IPs, keys, or filenames.',
               ),
               _AirInfoRow(
                 icon: Icons.lock_rounded,
-                title: 'Encrypted blocks',
+                title: 'Double-layer E2EE + forward secrecy',
                 text:
-                    'Each 256 KB block is authenticated with ChaCha20-Poly1305 before it crosses the local link.',
+                    'WebRTC DTLS 1.3 wraps an inner X25519 ephemeral key exchange, HKDF-SHA256 keys, and per-block ChaCha20-Poly1305 AEAD decryption in real time.',
               ),
               _AirInfoRow(
-                icon: Icons.verified_rounded,
-                title: 'End-to-end integrity',
+                icon: Icons.verified_user_rounded,
+                title: '6-digit mutual approval + SHA-256',
                 text:
-                    'The receiver accepts the file only when the final SHA-256 fingerprint matches the sender file.',
+                    'Sender approves the matching 6-digit code before any bytes leave the device. Receiver deletes the file immediately if even 1 bit fails authentication.',
               ),
               _AirInfoRow(
-                icon: Icons.restart_alt_rounded,
-                title: 'Resume support',
+                icon: Icons.wifi_tethering_rounded,
+                title: 'Offline LAN fallback',
                 text:
-                    'Completed blocks are kept as a hidden partial file so an interrupted transfer can continue after scanning a fresh QR.',
+                    'Switch to Offline LAN when both phones have no internet access and share the same Wi-Fi or hotspot.',
               ),
             ],
           ),
@@ -1539,7 +1992,9 @@ class _FileShareQrScannerPageState extends State<_FileShareQrScannerPage> {
     if (_handled) return;
     for (final barcode in capture.barcodes) {
       final value = barcode.rawValue;
-      if (value != null && value.startsWith(_airShareQrPrefix)) {
+      if (value != null &&
+          (value.startsWith(_p2pQrPrefix) ||
+              value.startsWith(_airShareQrPrefix))) {
         _handled = true;
         await _controller.stop();
         if (mounted) Navigator.pop(context, value);
