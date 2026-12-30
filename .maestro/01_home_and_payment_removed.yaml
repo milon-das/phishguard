@@ -1,0 +1,22 @@
+appId: com.example.flutter_application_2
+name: Home screen and payment removal check
+---
+- launchApp:
+    clearState: false
+- assertVisible:
+    text: "(?s).*Cybersecurity Toolkit.*"
+- assertVisible:
+    text: "(?s).*Ready for on-demand checks.*"
+- assertVisible:
+    text: "(?s).*URL Check.*"
+- assertVisible:
+    text: "(?s).*File Scan.*"
+- assertVisible:
+    text: "Scan history"
+- assertVisible:
+    text: "Settings and VirusTotal API"
+- assertNotVisible: "Donate Developer"
+- assertNotVisible: "Donate"
+- assertNotVisible: "SSLCOMMERZ"
+- assertNotVisible: "Payment"
+- takeScreenshot: 01_home_verified

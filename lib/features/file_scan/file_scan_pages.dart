@@ -518,10 +518,9 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
       }
 
       final decodedUpload = json.decode(uploadResponse.body);
+      final uploadData = decodedUpload is Map ? decodedUpload['data'] : null;
       final analysisId =
-          (decodedUpload is Map ? decodedUpload['data']?['id'] : null)
-              ?.toString()
-              .trim();
+          (uploadData is Map ? uploadData['id'] : null)?.toString().trim();
       if (analysisId == null || analysisId.isEmpty) return null;
 
       for (int attempt = 1; attempt <= maxPollAttempts; attempt++) {
@@ -1940,7 +1939,7 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
               const SizedBox(width: 10),
               const Expanded(
                 child: Text(
-                  'EMBER2024 Analysis (Layer 2)',
+                  'EMBER2024 Layer 2',
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 17,

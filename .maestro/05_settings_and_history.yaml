@@ -1,0 +1,20 @@
+appId: com.example.flutter_application_2
+name: Settings and Scan History verification
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "Settings and VirusTotal API"
+- assertVisible: "Settings"
+- assertVisible: "VirusTotal Integration"
+- assertVisible: "About Cybersecurity Toolkit"
+- assertNotVisible: "Donate"
+- assertNotVisible: "Payment"
+- takeScreenshot: 05_settings_verified
+- back
+- tapOn:
+    text: "Scan history"
+- assertVisible:
+    text: "(?s).*EMBER2024.*"
+- takeScreenshot: 05_history_verified

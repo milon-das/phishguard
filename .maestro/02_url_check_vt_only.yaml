@@ -1,0 +1,28 @@
+appId: com.example.flutter_application_2
+name: URL Check VirusTotal-only mode
+---
+- launchApp:
+    clearState: false
+- tapOn:
+    text: "(?s).*URL Check.*"
+- assertVisible:
+    text: "(?s).*VirusTotal URL Protection.*"
+- assertVisible:
+    text: "(?s).*EMBER2024 provides Layer 2 static analysis.*"
+- assertVisible:
+    text: "(?s).*Scan Attachment for EMBER2024.*"
+- assertNotVisible:
+    text: "(?s).*Two-Layer URL Protection.*"
+- assertNotVisible:
+    text: "(?s).*ML Protection Active.*"
+- takeScreenshot: 02_url_check_verified
+- tapOn: "https://example.com"
+- inputText: "https://example.com"
+- hideKeyboard
+- tapOn: "Check URL"
+- extendedWaitUntil:
+    visible:
+      text: ".*Unverified.*|.*VirusTotal.*|.*No VirusTotal API key.*"
+    timeout: 15000
+- takeScreenshot: 02_url_check_result
+- back

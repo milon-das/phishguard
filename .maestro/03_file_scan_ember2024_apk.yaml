@@ -1,0 +1,42 @@
+appId: com.example.flutter_application_2
+name: File Scan EMBER2024 Layer 2 APK
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- assertVisible: "Scan Attachment"
+- assertVisible:
+    text: "(?s).*Upload File.*"
+- assertVisible:
+    text: "(?s).*Enter Hash.*"
+- assertVisible:
+    text: "(?s).*EMBER2024 ML.*"
+- assertVisible: "Choose File"
+- tapOn: "Choose File"
+- extendedWaitUntil:
+    visible: "sample_test.apk"
+    timeout: 10000
+    optional: true
+- runFlow:
+    when:
+      notVisible: "sample_test.apk"
+    commands:
+      - tapOn:
+          text: "Show roots"
+          optional: true
+      - tapOn:
+          text: "Downloads"
+          optional: true
+- extendedWaitUntil:
+    visible: "sample_test.apk"
+    timeout: 15000
+- tapOn: "sample_test.apk"
+- extendedWaitUntil:
+    visible: "EMBER2024 Layer 2"
+    timeout: 60000
+- assertVisible:
+    text: "(?s).*EMBER2024_APK.model.*"
+- assertVisible: "Malicious Probability"
+- takeScreenshot: 03_ember_apk_result

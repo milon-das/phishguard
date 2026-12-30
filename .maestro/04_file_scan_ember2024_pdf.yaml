@@ -1,0 +1,35 @@
+appId: com.example.flutter_application_2
+name: File Scan EMBER2024 Layer 2 PDF
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- assertVisible: "Choose File"
+- tapOn: "Choose File"
+- extendedWaitUntil:
+    visible: "sample_test.pdf"
+    timeout: 10000
+    optional: true
+- runFlow:
+    when:
+      notVisible: "sample_test.pdf"
+    commands:
+      - tapOn:
+          text: "Show roots"
+          optional: true
+      - tapOn:
+          text: "Downloads"
+          optional: true
+- extendedWaitUntil:
+    visible: "sample_test.pdf"
+    timeout: 15000
+- tapOn: "sample_test.pdf"
+- extendedWaitUntil:
+    visible: "EMBER2024 Layer 2"
+    timeout: 60000
+- assertVisible:
+    text: "(?s).*EMBER2024_PDF.model.*"
+- assertVisible: "Malicious Probability"
+- takeScreenshot: 04_ember_pdf_result

@@ -20,7 +20,7 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
 
   Future<void> _loadDashboard() async {
     List<HistoryItem> history = const [];
-    String? apiKey;0
+    String? apiKey;
 
     try {
       history = await HistoryManager.loadHistory();
