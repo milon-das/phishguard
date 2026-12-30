@@ -80,6 +80,44 @@ class SecureSecrets {
 
     debugPrint('[VT KEY] Deleted successfully');
   }
+
+  // ---- Optional Threat-Intelligence URL Provider Keys ----
+  static const String _safeBrowsingKey = 'google_safe_browsing_api_key';
+  static const String _urlhausKey = 'urlhaus_auth_key';
+  static const String _urlscanKey = 'urlscan_api_key';
+
+  static Future<String?> _readOptional(String key) async {
+    final val = (await _storage.read(key: key))?.trim();
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
+  static Future<void> _writeOptional(String key, String value) async {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      await _storage.delete(key: key);
+      return;
+    }
+    await _storage.write(key: key, value: trimmed);
+  }
+
+  static Future<String?> getSafeBrowsingApiKey() =>
+      _readOptional(_safeBrowsingKey);
+  static Future<void> saveSafeBrowsingApiKey(String value) =>
+      _writeOptional(_safeBrowsingKey, value);
+  static Future<void> deleteSafeBrowsingApiKey() =>
+      _storage.delete(key: _safeBrowsingKey);
+
+  static Future<String?> getUrlhausAuthKey() => _readOptional(_urlhausKey);
+  static Future<void> saveUrlhausAuthKey(String value) =>
+      _writeOptional(_urlhausKey, value);
+  static Future<void> deleteUrlhausAuthKey() =>
+      _storage.delete(key: _urlhausKey);
+
+  static Future<String?> getUrlscanApiKey() => _readOptional(_urlscanKey);
+  static Future<void> saveUrlscanApiKey(String value) =>
+      _writeOptional(_urlscanKey, value);
+  static Future<void> deleteUrlscanApiKey() =>
+      _storage.delete(key: _urlscanKey);
 }
 
 // History Item Model

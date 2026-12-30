@@ -420,95 +420,16 @@ class UrlAnalysisService {
   static Future<Map<String, dynamic>> analyze({
     required String url,
     required String? virusTotalApiKey,
+    String? safeBrowsingApiKey,
+    String? urlhausAuthKey,
     void Function(String message)? onProgress,
-  }) async {
-    final key = virusTotalApiKey?.trim() ?? '';
-
-    VirusTotalUrlOutcome vtOutcome;
-    if (key.isEmpty) {
-      vtOutcome = const VirusTotalUrlOutcome(
-        status: VirusTotalUrlStatus.missingApiKey,
-        message:
-            'No VirusTotal API key is configured. Add your API key in Settings to scan URLs.',
-      );
-    } else {
-      vtOutcome = await VirusTotalUrlClient.checkUrl(
-        url: url,
-        apiKey: key,
-        onProgress: onProgress,
-      );
-    }
-
-    if (vtOutcome.isSuccess) {
-      return _buildVirusTotalResponse(
-        url: url,
-        vtResult: vtOutcome.result!,
-      );
-    }
-
-    return _buildUnavailableResponse(
+  }) {
+    return UrlIntelligenceService.analyze(
       url: url,
-      vtOutcome: vtOutcome,
+      virusTotalApiKey: virusTotalApiKey,
+      safeBrowsingApiKey: safeBrowsingApiKey,
+      urlhausAuthKey: urlhausAuthKey,
+      onProgress: onProgress,
     );
-  }
-
-  static Map<String, dynamic> _buildVirusTotalResponse({
-    required String url,
-    required Map<String, dynamic> vtResult,
-  }) {
-    final malicious = vtResult['malicious'] as int? ?? 0;
-    final suspicious = vtResult['suspicious'] as int? ?? 0;
-    final total = vtResult['total'] as int? ?? 0;
-    final flagged = malicious + suspicious;
-
-    String verdict;
-    String details;
-
-    if (flagged >= 3) {
-      verdict = 'Malicious';
-      details = '$flagged out of $total security vendors flagged this URL.';
-    } else if (flagged >= 1) {
-      verdict = 'Suspicious';
-      details = '$flagged out of $total security vendors flagged this URL.';
-    } else if (total > 0) {
-      verdict = 'Safe';
-      details = 'No threats were detected by $total security vendors.';
-    } else {
-      verdict = 'Unknown';
-      details = 'VirusTotal returned no usable vendor results.';
-    }
-
-    return {
-      'url': url,
-      'verdict': verdict,
-      'confidence': 1.0,
-      'vt_result': vtResult,
-      'ml_result': null,
-      'method_used': 'VirusTotal',
-      'details': details,
-      'vt_status': 'success',
-      'vt_message': 'VirusTotal was queried directly from this device.',
-    };
-  }
-
-  static Map<String, dynamic> _buildUnavailableResponse({
-    required String url,
-    required VirusTotalUrlOutcome vtOutcome,
-  }) {
-    return {
-      'url': url,
-      'verdict': 'Unverified',
-      'confidence': 0.0,
-      'vt_result': null,
-      'ml_result': null,
-      'method_used': 'VirusTotal (Unavailable)',
-      'vt_status': vtOutcome.code,
-      'vt_message': vtOutcome.message,
-      'details':
-          '${vtOutcome.message}\n\n'
-          'URL checks use VirusTotal directly from this device. '
-          'No URL verdict could be confirmed. '
-          '(EMBER2024 Layer 2 static analysis is used for file/attachment scanning.)',
-    };
   }
 }

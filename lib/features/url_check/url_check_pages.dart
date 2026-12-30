@@ -160,19 +160,15 @@ class _CheckURLPageState extends State<CheckURLPage> {
         return;
       }
 
-      final vtApiKey =
-          (await SecureSecrets.getVirusTotalApiKey())?.trim();
-
-      debugPrint('[URL CHECK] directVirusTotal=true');
-      debugPrint('[URL CHECK] url=$url');
-      debugPrint(
-        '[URL CHECK] keyPresent=${vtApiKey?.isNotEmpty == true}',
-      );
-      debugPrint('[URL CHECK] keyLength=${vtApiKey?.length ?? 0}');
+      final vtApiKey = (await SecureSecrets.getVirusTotalApiKey())?.trim();
+      final gsbApiKey = (await SecureSecrets.getSafeBrowsingApiKey())?.trim();
+      final urlhausKey = (await SecureSecrets.getUrlhausAuthKey())?.trim();
 
       final result = await UrlAnalysisService.analyze(
         url: url,
         virusTotalApiKey: vtApiKey,
+        safeBrowsingApiKey: gsbApiKey,
+        urlhausAuthKey: urlhausKey,
         onProgress: (message) {
           debugPrint('[URL CHECK] $message');
           if (mounted) {
@@ -181,10 +177,12 @@ class _CheckURLPageState extends State<CheckURLPage> {
         },
       );
 
-      final methodUsed = result['method_used']?.toString();
-      final cacheDuration = methodUsed == 'VirusTotal'
-          ? const Duration(hours: 8)
-          : const Duration(minutes: 30);
+      final methodUsed = result['method_used']?.toString() ?? '';
+      final cacheDuration = methodUsed.contains('VirusTotal') ||
+              methodUsed.contains('Google Safe Browsing') ||
+              methodUsed.contains('URLhaus')
+          ? const Duration(hours: 4)
+          : const Duration(minutes: 15);
 
       final historyItem = HistoryItem(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
@@ -287,7 +285,7 @@ class _CheckURLPageState extends State<CheckURLPage> {
                     ),
                     SizedBox(height: 12),
                     Text(
-                      'VirusTotal URL Protection',
+                      'Multi-Source URL Protection',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 18,
@@ -297,10 +295,11 @@ class _CheckURLPageState extends State<CheckURLPage> {
                     ),
                     SizedBox(height: 8),
                     Text(
-                      'VirusTotal is queried directly from this device using your API key.\nFor files & APKs, EMBER2024 provides Layer 2 static analysis.',
+                      'Checks VirusTotal, free ICANN RDAP domain age, local privacy guards, and optional Google Safe Browsing / URLhaus / urlscan.io.',
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 14,
+                        fontSize: 13.5,
+                        height: 1.4,
                       ),
                       textAlign: TextAlign.center,
                     ),
@@ -446,13 +445,13 @@ class _CheckURLPageState extends State<CheckURLPage> {
                     ),
                     const SizedBox(height: 12),
                     _buildInfoRow('1️⃣',
-                        'VirusTotal checks URL against 80+ security vendors'),
+                        'Instant local privacy & spoofing checks (no data sent for private IPs)'),
                     const SizedBox(height: 8),
                     _buildInfoRow('2️⃣',
-                        'Your VirusTotal API key stays securely on this device'),
+                        'Parallel threat intelligence (VirusTotal + free RDAP domain age + optional Safe Browsing & URLhaus)'),
                     const SizedBox(height: 8),
                     _buildInfoRow('3️⃣',
-                        'Use Scan Attachment for EMBER2024 Layer 2 file malware analysis'),
+                        'Optional unlisted deep browser scan via urlscan.io when you ask for it'),
                   ],
                 ),
               ),
@@ -471,7 +470,7 @@ class _CheckURLPageState extends State<CheckURLPage> {
                     Icon(Icons.circle, size: 8, color: Colors.green),
                     SizedBox(width: 8),
                     Text(
-                      'VirusTotal Direct Mode (EMBER2024 active for files)',
+                      'Multi-Source Threat Intelligence Active',
                       style: TextStyle(
                         color: Colors.white70,
                         fontSize: 12,
@@ -597,19 +596,110 @@ class URLResultsPage extends StatefulWidget {
 
 class _URLResultsPageState extends State<URLResultsPage> {
   bool _showFlaggedVendors = false;
+  bool _runningDeepScan = false;
+  String _deepScanStatus = 'Starting deep browser scan...';
+  Map<String, dynamic>? _urlscanResult;
+
+  Future<void> _runDeepScan() async {
+    final apiKey = await SecureSecrets.getUrlscanApiKey();
+    if (apiKey == null || apiKey.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Add a free urlscan.io API key in Settings to run a deep browser scan.',
+          ),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    final local = widget.result['local_checks'] as Map<String, dynamic>?;
+    final isSensitive = local?['is_sensitive'] == true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CyberPalette.surface,
+        title: Text(
+          isSensitive ? 'Possible Private Link!' : 'Deep Browser Scan?',
+          style: TextStyle(
+            color: isSensitive ? Colors.orangeAccent : Colors.white,
+          ),
+        ),
+        content: Text(
+          isSensitive
+              ? 'This URL looks like it contains a private token, reset, or invite code. '
+                  'Sending it to an external browser scanner may expose that link.\n\n'
+                  'Are you sure you want to submit an unlisted scan to urlscan.io?'
+              : 'urlscan.io will open this website in an isolated remote browser (unlisted visibility) '
+                  'and inspect redirects, network requests, and phishing indicators. Takes ~15–30 seconds.',
+          style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: isSensitive ? Colors.orange : CyberPalette.accent,
+            ),
+            child: const Text('Run Scan'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _runningDeepScan = true;
+      _deepScanStatus = 'Submitting to urlscan.io...';
+    });
+    try {
+      final res = await UrlIntelligenceService.runDeepUrlScan(
+        url: widget.url,
+        apiKey: apiKey,
+        onProgress: (msg) {
+          if (mounted) setState(() => _deepScanStatus = msg);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _urlscanResult = res;
+        _runningDeepScan = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _runningDeepScan = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Deep scan failed: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final verdict = widget.result['verdict'] ?? 'Unknown';
-    final confidence = (widget.result['confidence'] ?? 0.0) as double;
-    final methodUsed =
-        widget.result['method_used']?.toString() ?? 'Unknown';
+    final baseVerdict = widget.result['verdict']?.toString() ?? 'Unverified';
+    final urlscanVerdict = _urlscanResult?['verdict']?.toString();
+    final verdict = urlscanVerdict == 'malicious'
+        ? 'Malicious'
+        : (urlscanVerdict == 'suspicious' && baseVerdict == 'Safe'
+            ? 'Suspicious'
+            : baseVerdict);
+    final methodUsed = widget.result['method_used']?.toString() ?? 'Unknown';
     final details =
         widget.result['details']?.toString() ?? 'No details available';
-    final vtStatus = widget.result['vt_status']?.toString();
-    final vtMessage = widget.result['vt_message']?.toString();
     final vtResult = widget.result['vt_result'] as Map<String, dynamic>?;
-    final mlResult = widget.result['ml_result'] as Map<String, dynamic>?;
+    final sources = (widget.result['sources'] as List?) ?? const [];
+    final actions = (widget.result['recommended_actions'] as List?) ?? const [];
+    final localChecks = widget.result['local_checks'] as Map<String, dynamic>?;
+    final localWarnings = (localChecks?['warnings'] as List?) ?? const [];
+    final gsbUsed = widget.result['gsb_used'] == true;
 
     Color verdictColor;
     IconData verdictIcon;
@@ -671,23 +761,12 @@ class _URLResultsPageState extends State<URLResultsPage> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    // Only show confidence for ML Model results
-                    if (methodUsed.startsWith('ML Model'))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text(
-                          'Confidence: ${(confidence * 100).toStringAsFixed(1)}%',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                          ),
-                        ),
-                      ),
                     Text(
-                      'Method: $methodUsed',
+                      'Sources: $methodUsed',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         color: Colors.white.withOpacity(0.7),
-                        fontSize: 14,
+                        fontSize: 13.5,
                       ),
                     ),
                   ],
@@ -695,39 +774,43 @@ class _URLResultsPageState extends State<URLResultsPage> {
               ),
               const SizedBox(height: 16),
 
-              if (methodUsed.startsWith('ML Model') &&
-                  vtStatus != null &&
-                  vtStatus != 'success') ...[
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: Colors.orange.withOpacity(0.55),
+              if (actions.isNotEmpty) ...[
+                _buildSection(
+                  'Recommended Action',
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: CyberPalette.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: verdictColor.withOpacity(0.45)),
                     ),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.info_outline,
-                        color: Colors.orange,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          vtMessage ??
-                              'VirusTotal was unavailable, so the ML fallback was used.',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                            height: 1.4,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: actions.map((a) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.chevron_right,
+                                  size: 18, color: verdictColor),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  a.toString(),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13.5,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                      ),
-                    ],
+                        );
+                      }).toList(),
+                    ),
                   ),
                 ),
               ],
@@ -955,11 +1038,11 @@ class _URLResultsPageState extends State<URLResultsPage> {
                 ),
               ),
 
-              // ML Model Results
-              if (mlResult != null) ...[
+              // Detection Sources Matrix
+              if (sources.isNotEmpty) ...[
                 const SizedBox(height: 24),
                 _buildSection(
-                  'ML Model Results',
+                  'Detection Sources',
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
@@ -967,32 +1050,242 @@ class _URLResultsPageState extends State<URLResultsPage> {
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Column(
+                      children: sources.map((entry) {
+                        if (entry is! Map) return const SizedBox.shrink();
+                        final prov = entry['provider']?.toString() ?? 'Source';
+                        final v = entry['verdict']?.toString() ?? 'unknown';
+                        final det = entry['detail']?.toString() ?? '';
+                        Color c = Colors.white54;
+                        String badge = 'INFO';
+                        if (v == 'malicious') {
+                          c = Colors.redAccent;
+                          badge = 'FLAGGED';
+                        } else if (v == 'suspicious') {
+                          c = Colors.orangeAccent;
+                          badge = 'SUSPICIOUS';
+                        } else if (v == 'clean') {
+                          c = Colors.greenAccent;
+                          badge = 'CLEAN';
+                        } else if (v == 'caution') {
+                          c = Colors.orangeAccent;
+                          badge = 'NEW DOMAIN';
+                        } else if (v == 'skipped') {
+                          c = Colors.white38;
+                          badge = 'OPTIONAL';
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      prov,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      det,
+                                      style: const TextStyle(
+                                        color: Colors.white60,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: c.withOpacity(0.15),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  badge,
+                                  style: TextStyle(
+                                    color: c,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              ],
+
+              // Local Privacy & Link Structure Checks
+              if (localWarnings.isNotEmpty) ...[
+                const SizedBox(height: 24),
+                _buildSection(
+                  'Privacy & Link Checks',
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: CyberPalette.surface,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      children: localWarnings.map((w) {
+                        if (w is! Map) return const SizedBox.shrink();
+                        final sev = w['severity']?.toString() ?? 'info';
+                        final Color c = sev == 'high'
+                            ? Colors.redAccent
+                            : (sev == 'medium'
+                                ? Colors.orangeAccent
+                                : Colors.lightBlueAccent);
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.info_outline, size: 18, color: c),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: RichText(
+                                  text: TextSpan(
+                                    style: const TextStyle(
+                                        fontSize: 12.5, height: 1.35),
+                                    children: [
+                                      TextSpan(
+                                        text: '${w['name']}: ',
+                                        style: TextStyle(
+                                          color: c,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: w['detail']?.toString() ?? '',
+                                        style: const TextStyle(
+                                            color: Colors.white70),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              ],
+
+              // Deep Browser Scan Result (urlscan.io)
+              if (_urlscanResult != null) ...[
+                const SizedBox(height: 24),
+                _buildSection(
+                  'Deep Browser Scan (urlscan.io)',
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: CyberPalette.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: (_urlscanResult!['verdict'] == 'malicious'
+                                ? Colors.redAccent
+                                : Colors.lightBlueAccent)
+                            .withOpacity(0.5),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildStatRow(
-                          'Prediction',
-                          mlResult['prediction']?.toString() ?? 'Unknown',
-                          mlResult['prediction'] == 'Malicious'
-                              ? Colors.red
-                              : Colors.green,
+                        Text(
+                          _urlscanResult!['detail']?.toString() ?? '',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13.5,
+                            height: 1.4,
+                          ),
                         ),
-                        _buildStatRow(
-                          'Malicious Probability',
-                          '${((mlResult['malicious_probability'] ?? 0.0) * 100).toStringAsFixed(2)}%',
-                          Colors.red,
-                        ),
-                        _buildStatRow(
-                          'Benign Probability',
-                          '${((mlResult['benign_probability'] ?? 0.0) * 100).toStringAsFixed(2)}%',
-                          Colors.green,
-                        ),
-                        _buildStatRow(
-                          'Model Confidence',
-                          '${((mlResult['confidence'] ?? 0.0) * 100).toStringAsFixed(2)}%',
-                          Colors.blue,
-                        ),
+                        if ((_urlscanResult!['final_domain'] ?? '')
+                            .toString()
+                            .isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Final domain: ${_urlscanResult!['final_domain']}',
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 12.5),
+                          ),
+                        ],
+                        if ((_urlscanResult!['asn_name'] ?? '')
+                            .toString()
+                            .isNotEmpty)
+                          Text(
+                            'Hosting: ${_urlscanResult!['asn_name']} (${_urlscanResult!['country'] ?? '?'})',
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 12.5),
+                          ),
+                        if ((_urlscanResult!['external_domains_count'] ?? 0) > 0)
+                          Text(
+                            'External domains contacted: ${_urlscanResult!['external_domains_count']}',
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 12.5),
+                          ),
                       ],
                     ),
                   ),
+                ),
+              ],
+
+              // Opt-in Deep Browser Scan Button
+              if (_urlscanResult == null &&
+                  localChecks?['is_private'] != true) ...[
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _runningDeepScan ? null : _runDeepScan,
+                    icon: _runningDeepScan
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: CyberPalette.accent,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.travel_explore_rounded,
+                            color: CyberPalette.accent,
+                          ),
+                    label: Text(
+                      _runningDeepScan
+                          ? _deepScanStatus
+                          : 'Deep Browser Scan (urlscan.io)',
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: CyberPalette.accent),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+
+              if (gsbUsed) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  'Google Safe Browsing advisory: threat checks are provided as a best-effort warning and are not guaranteed to catch all malicious sites.',
+                  style: TextStyle(color: Colors.white38, fontSize: 11),
                 ),
               ],
 

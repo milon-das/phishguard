@@ -10,6 +10,12 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   final TextEditingController _apiKeyController = TextEditingController();
   final TextEditingController _backendUrlController = TextEditingController();
+  final TextEditingController _gsbKeyController = TextEditingController();
+  final TextEditingController _urlhausKeyController = TextEditingController();
+  final TextEditingController _urlscanKeyController = TextEditingController();
+  bool _gsbConfigured = false;
+  bool _urlhausConfigured = false;
+  bool _urlscanConfigured = false;
   bool _isApiKeyConfigured = false;
   bool _isBackendUrlConfigured = false;
   bool _isPasswordVisible = false;
@@ -25,6 +31,36 @@ class _SettingsPageState extends State<SettingsPage> {
     _loadApiKey();
     _loadBackendUrl();
     _loadOfflineModelStatus();
+    _loadOptionalUrlKeys();
+  }
+
+  Future<void> _loadOptionalUrlKeys() async {
+    final gsb = await SecureSecrets.getSafeBrowsingApiKey();
+    final uh = await SecureSecrets.getUrlhausAuthKey();
+    final us = await SecureSecrets.getUrlscanApiKey();
+    if (!mounted) return;
+    setState(() {
+      _gsbKeyController.text = gsb ?? '';
+      _gsbConfigured = gsb != null && gsb.isNotEmpty;
+      _urlhausKeyController.text = uh ?? '';
+      _urlhausConfigured = uh != null && uh.isNotEmpty;
+      _urlscanKeyController.text = us ?? '';
+      _urlscanConfigured = us != null && us.isNotEmpty;
+    });
+  }
+
+  Future<void> _saveOptionalUrlKeys() async {
+    await SecureSecrets.saveSafeBrowsingApiKey(_gsbKeyController.text);
+    await SecureSecrets.saveUrlhausAuthKey(_urlhausKeyController.text);
+    await SecureSecrets.saveUrlscanApiKey(_urlscanKeyController.text);
+    await _loadOptionalUrlKeys();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Optional URL scanner keys saved securely.'),
+        backgroundColor: Colors.green,
+      ),
+    );
   }
 
   Future<void> _loadOfflineModelStatus() async {
@@ -126,6 +162,9 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _apiKeyController.dispose();
     _backendUrlController.dispose();
+    _gsbKeyController.dispose();
+    _urlhausKeyController.dispose();
+    _urlscanKeyController.dispose();
     super.dispose();
   }
 
@@ -290,6 +329,47 @@ class _SettingsPageState extends State<SettingsPage> {
         );
       }
     }
+  }
+
+  Widget _buildOptionalKeyField({
+    required TextEditingController controller,
+    required String label,
+    required bool configured,
+  }) {
+    final borderColor =
+        configured ? Colors.green.withOpacity(0.55) : Colors.white12;
+    return TextField(
+      controller: controller,
+      obscureText: true,
+      style: const TextStyle(color: Colors.white, fontSize: 13),
+      decoration: InputDecoration(
+        labelText: label,
+        labelStyle: const TextStyle(color: Colors.white54, fontSize: 12),
+        filled: true,
+        fillColor: CyberPalette.background,
+        prefixIcon: Icon(
+          configured ? Icons.check_circle : Icons.vpn_key_outlined,
+          size: 18,
+          color: configured ? Colors.greenAccent : Colors.white38,
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 14,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: borderColor),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: CyberPalette.accent),
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: borderColor),
+        ),
+      ),
+    );
   }
 
   @override
@@ -690,6 +770,99 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ),
                               ],
                             ],
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 24),
+
+                    // Optional URL Threat Intelligence Keys
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: CyberPalette.surface,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: Colors.blueAccent.withOpacity(0.15),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Icon(
+                                  Icons.travel_explore_rounded,
+                                  color: Colors.lightBlueAccent,
+                                  size: 24,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              const Expanded(
+                                child: Text(
+                                  'Extra URL Scanners (Optional)',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          const Text(
+                            'RDAP domain-age checks work free with no key. Add optional free keys below for extra phishing, malware-URL, and unlisted browser scans.',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12.5,
+                              height: 1.4,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          _buildOptionalKeyField(
+                            controller: _gsbKeyController,
+                            label: 'Google Safe Browsing API Key',
+                            configured: _gsbConfigured,
+                          ),
+                          const SizedBox(height: 10),
+                          _buildOptionalKeyField(
+                            controller: _urlhausKeyController,
+                            label: 'URLhaus (abuse.ch) Auth-Key',
+                            configured: _urlhausConfigured,
+                          ),
+                          const SizedBox(height: 10),
+                          _buildOptionalKeyField(
+                            controller: _urlscanKeyController,
+                            label: 'urlscan.io API Key (Deep Scan)',
+                            configured: _urlscanConfigured,
+                          ),
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: _saveOptionalUrlKeys,
+                              icon: const Icon(Icons.save, color: Colors.white, size: 18),
+                              label: const Text(
+                                'Save Optional Keys',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: CyberPalette.outline,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                            ),
                           ),
                         ],
                       ),

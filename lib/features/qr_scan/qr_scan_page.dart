@@ -97,19 +97,15 @@ class _ScanQRPageState extends State<ScanQRPage> {
         return;
       }
 
-      final vtApiKey =
-          (await SecureSecrets.getVirusTotalApiKey())?.trim();
-
-      debugPrint('[QR CHECK] directVirusTotal=true');
-      debugPrint('[QR CHECK] extractedUrl=$url');
-      debugPrint(
-        '[QR CHECK] keyPresent=${vtApiKey?.isNotEmpty == true}',
-      );
-      debugPrint('[QR CHECK] keyLength=${vtApiKey?.length ?? 0}');
+      final vtApiKey = (await SecureSecrets.getVirusTotalApiKey())?.trim();
+      final gsbApiKey = (await SecureSecrets.getSafeBrowsingApiKey())?.trim();
+      final urlhausKey = (await SecureSecrets.getUrlhausAuthKey())?.trim();
 
       final result = await UrlAnalysisService.analyze(
         url: url,
         virusTotalApiKey: vtApiKey,
+        safeBrowsingApiKey: gsbApiKey,
+        urlhausAuthKey: urlhausKey,
         onProgress: (message) {
           debugPrint('[QR CHECK] $message');
           if (mounted) {
@@ -446,15 +442,6 @@ class _ScanQRPageState extends State<ScanQRPage> {
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
-                              if (confidence > 0 &&
-                                  methodUsed?.startsWith('ML Model') == true)
-                                Text(
-                                  '${(confidence * 100).toStringAsFixed(1)}% confidence',
-                                  style: const TextStyle(
-                                    color: Colors.white60,
-                                    fontSize: 13,
-                                  ),
-                                ),
                             ],
                           ),
                         ],

@@ -33,6 +33,7 @@ part 'core/network/backend_client.dart';
 part 'core/ml/ember_model_manager.dart';
 part 'core/ml/ember_native.dart';
 part 'core/network/ember_file_service.dart';
+part 'core/network/url_intelligence_service.dart';
 part 'core/network/url_analysis_service.dart';
 part 'core/security/secure_secrets.dart';
 part 'core/history/history_store.dart';

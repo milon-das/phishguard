@@ -1,0 +1,68 @@
+appId: com.example.flutter_application_2
+name: Multi-source URL intelligence (VT + RDAP + Local Privacy Guard)
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*URL Check.*"
+- assertVisible: "Multi-Source URL Protection"
+- assertNotVisible:
+    text: "(?s).*ML fallback.*|.*PhiUSIIL.*|.*Two-Layer URL Protection.*"
+- scrollUntilVisible:
+    element: "Multi-Source Threat Intelligence Active"
+    direction: DOWN
+- scrollUntilVisible:
+    element: "https://example.com"
+    direction: UP
+- tapOn: "https://example.com"
+- inputText: "https://github.com"
+- hideKeyboard
+- tapOn: "Check URL"
+- extendedWaitUntil:
+    visible: "URL Check Results"
+    timeout: 45000
+- extendedWaitUntil:
+    visible: "Recommended Action"
+    timeout: 15000
+- takeScreenshot: 07_url_multisource_github_top
+- scrollUntilVisible:
+    element: "Detection Sources"
+    direction: DOWN
+- scrollUntilVisible:
+    element: "VirusTotal"
+    direction: DOWN
+- scrollUntilVisible:
+    element: "Domain Age (RDAP)"
+    direction: DOWN
+- scrollUntilVisible:
+    element: "Deep Browser Scan (urlscan.io)"
+    direction: DOWN
+- takeScreenshot: 07_url_multisource_github_sources
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*URL Check.*"
+- tapOn: "https://example.com"
+- inputText: "http://192.168.1.1/admin"
+- hideKeyboard
+- tapOn: "Check URL"
+- extendedWaitUntil:
+    visible: "URL Check Results"
+    timeout: 15000
+- assertVisible: "UNVERIFIED"
+- scrollUntilVisible:
+    element:
+      text: "(?s).*Private / Local Network Address.*"
+    direction: DOWN
+- takeScreenshot: 07_url_private_guard
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "Settings and VirusTotal API"
+- scrollUntilVisible:
+    element: "Save Optional Keys"
+    direction: DOWN
+- takeScreenshot: 07_settings_extra_url_scanners
