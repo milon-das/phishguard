@@ -421,6 +421,203 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
     }
   }
 
+  Future<bool> _confirmVirusTotalUpload(String fileName) async {
+    if (!mounted) return false;
+    final choice = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CyberPalette.surface,
+        title: const Text(
+          'New File Not in VirusTotal',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: Text(
+          '"$fileName" has not been analyzed by VirusTotal yet.\n\n'
+          'Upload it for a live 70+ engine scan and wait for the result?\n\n'
+          'Privacy notice: Files uploaded to VirusTotal\'s free API may '
+          'become accessible to the security community. Choose '
+          '"EMBER2024 Only" to keep the file off VirusTotal.',
+          style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('EMBER2024 Only'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: CyberPalette.accent,
+            ),
+            child: const Text('Upload to VT'),
+          ),
+        ],
+      ),
+    );
+    return choice ?? false;
+  }
+
+  /// Upload a file directly to VirusTotal and poll until engines finish (~75s max).
+  /// Returns normalized data in `/files/{sha256}` shape (`last_analysis_stats` /
+  /// `last_analysis_results`), or `null` if incomplete/failed.
+  Future<Map<String, dynamic>?> _uploadAndPollVirusTotal(
+    File file,
+    String fileName,
+    String apiKey,
+  ) async {
+    const int maxFileSizeBytes = 32 * 1024 * 1024;
+    const int maxPollAttempts = 15;
+    const Duration pollInterval = Duration(seconds: 5);
+
+    try {
+      final length = await file.length();
+      if (length == 0 || length > maxFileSizeBytes) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'File size must be between 1 byte and 32 MB for VirusTotal upload.',
+              ),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+        return null;
+      }
+
+      if (mounted) {
+        setState(() {
+          _isScanning = true;
+          _scanStatus = 'Layer 1: Uploading to VirusTotal...';
+        });
+      }
+
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('https://www.virustotal.com/api/v3/files'),
+      );
+      request.headers['x-apikey'] = apiKey;
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'file',
+          file.path,
+          filename: fileName,
+        ),
+      );
+
+      final streamed = await request.send().timeout(const Duration(seconds: 60));
+      final uploadResponse =
+          await http.Response.fromStream(streamed).timeout(const Duration(seconds: 60));
+
+      if (uploadResponse.statusCode != 200) {
+        debugPrint(
+          '[VT UPLOAD] Failed HTTP ${uploadResponse.statusCode}: ${uploadResponse.body}',
+        );
+        return null;
+      }
+
+      final decodedUpload = json.decode(uploadResponse.body);
+      final analysisId =
+          (decodedUpload is Map ? decodedUpload['data']?['id'] : null)
+              ?.toString()
+              .trim();
+      if (analysisId == null || analysisId.isEmpty) return null;
+
+      for (int attempt = 1; attempt <= maxPollAttempts; attempt++) {
+        if (mounted) {
+          setState(() {
+            _scanStatus =
+                'Waiting for VirusTotal engines... (${attempt * pollInterval.inSeconds}s)';
+          });
+        }
+        await Future.delayed(pollInterval);
+
+        final pollResponse = await http.get(
+          Uri.parse('https://www.virustotal.com/api/v3/analyses/$analysisId'),
+          headers: {'x-apikey': apiKey},
+        ).timeout(const Duration(seconds: 25));
+
+        if (pollResponse.statusCode != 200) {
+          debugPrint('[VT POLL] HTTP ${pollResponse.statusCode}');
+          continue;
+        }
+
+        final decodedPoll = json.decode(pollResponse.body);
+        if (decodedPoll is! Map) continue;
+        final attributes = decodedPoll['data']?['attributes'];
+        if (attributes is! Map) continue;
+
+        final status = attributes['status']?.toString().toLowerCase() ?? '';
+        if (status == 'completed') {
+          final rawStats = attributes['stats'] is Map
+              ? Map<String, dynamic>.from(attributes['stats'] as Map)
+              : <String, dynamic>{};
+          final rawResults = attributes['results'] is Map
+              ? Map<String, dynamic>.from(attributes['results'] as Map)
+              : <String, dynamic>{};
+          return <String, dynamic>{
+            'data': {
+              'id': analysisId,
+              'type': 'file',
+              'attributes': {
+                'last_analysis_stats': rawStats,
+                'last_analysis_results': rawResults,
+                'cybersecurity_toolkit_status': 'uploaded_and_analyzed',
+              },
+            },
+          };
+        }
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'VirusTotal is still analyzing this file. Running EMBER2024 Layer 2 now.',
+            ),
+            backgroundColor: Colors.orange,
+            duration: Duration(seconds: 5),
+          ),
+        );
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[VT UPLOAD/POLL] Error: $e');
+      return null;
+    }
+  }
+
+  Map<String, dynamic> _extractVtSummary(Map<String, dynamic>? data) {
+    int malicious = 0;
+    int suspicious = 0;
+    int totalEngines = 0;
+    bool hasUsableAnalysis = false;
+
+    try {
+      final attributes = data?['data']?['attributes'] as Map<String, dynamic>?;
+      final stats = attributes?['last_analysis_stats'] as Map<String, dynamic>?;
+      if (stats != null) {
+        malicious = (stats['malicious'] as num?)?.toInt() ?? 0;
+        suspicious = (stats['suspicious'] as num?)?.toInt() ?? 0;
+        final int undetected = (stats['undetected'] as num?)?.toInt() ?? 0;
+        final int harmless = (stats['harmless'] as num?)?.toInt() ?? 0;
+        final int usableEngines = malicious + suspicious + undetected + harmless;
+        totalEngines = stats.values
+            .whereType<num>()
+            .fold<int>(0, (sum, value) => sum + value.toInt());
+        hasUsableAnalysis = usableEngines > 0;
+      }
+    } catch (_) {}
+
+    return {
+      'malicious': malicious,
+      'suspicious': suspicious,
+      'totalEngines': totalEngines,
+      'hasUsableAnalysis': hasUsableAnalysis,
+    };
+  }
+
   Future<Map<String, dynamic>?> _runEmberLayer2(
     File? file,
     String fileName,
@@ -456,6 +653,83 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
     }
   }
 
+  Future<void> _finalizeAndOpenResults({
+    required String sha256Hash,
+    required String fileName,
+    required Map<String, dynamic> vtPayload,
+    required bool hasUsableVt,
+    required int malicious,
+    required int suspicious,
+    required int totalEngines,
+    Map<String, dynamic>? emberResult,
+    File? file,
+  }) async {
+    String verdict;
+    String statsText;
+    final emberVerdict = emberResult?['verdict']?.toString();
+    final emberProbPct = emberResult != null
+        ? (((emberResult['malicious_probability'] as num?)?.toDouble() ?? 0.0) * 100)
+            .toStringAsFixed(1)
+        : null;
+
+    if (hasUsableVt && (malicious > 0 || suspicious > 0)) {
+      verdict = 'Malicious';
+      statsText = '$malicious/$totalEngines VT vendors flagged';
+    } else if (hasUsableVt && emberResult != null) {
+      verdict = emberVerdict ?? 'Safe';
+      statsText = 'VT: 0/$totalEngines • EMBER2024: $verdict ($emberProbPct%)';
+    } else if (hasUsableVt) {
+      verdict = 'Safe';
+      statsText = '0/$totalEngines VT vendors flagged';
+    } else if (emberResult != null) {
+      verdict = emberVerdict ?? 'Unknown';
+      statsText = 'EMBER2024 (${emberResult['file_type']}): $emberProbPct% risk';
+    } else {
+      verdict = 'Unknown';
+      statsText = 'VirusTotal has no usable analysis';
+    }
+
+    final combinedPayload = <String, dynamic>{
+      ...vtPayload,
+      'display_name': fileName,
+      if (emberResult != null) 'ember_result': emberResult,
+    };
+
+    await HistoryManager.saveHistoryItem(
+      HistoryItem(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        type: 'File',
+        name: sha256Hash,
+        verdict: verdict,
+        detectionStats: statsText,
+        timestamp: DateTime.now(),
+        fullData: combinedPayload,
+      ),
+    );
+
+    if (widget.onScanComplete != null) {
+      final isSafe = verdict.toLowerCase() == 'safe';
+      widget.onScanComplete!(isSafe);
+    }
+
+    if (mounted) {
+      setState(() => _isScanning = false);
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (context) => ScanResultsPage(
+            fileName: fileName,
+            sha256: sha256Hash,
+            vtData: combinedPayload,
+            emberData: emberResult,
+            sourceFile: file,
+            isNotFound: !hasUsableVt,
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _scanWithVirusTotal(
     String sha256Hash,
     String fileName, {
@@ -474,7 +748,6 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
           _isScanning = false;
         });
 
-        // Show cached result notification
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -497,16 +770,11 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
           final cachedEmber =
               cachedResult.fullData?['ember_result'] as Map<String, dynamic>?;
 
-          // Call completion callback if provided
           if (widget.onScanComplete != null) {
-            final vtOk = cachedResult.verdict.toLowerCase() == 'safe' &&
-                _virusTotalHasUsableAnalysis(cachedResult.fullData);
-            final emberSafe =
-                cachedEmber?['verdict']?.toString().toLowerCase() == 'safe';
-            widget.onScanComplete!(vtOk || emberSafe);
+            final isSafe = cachedResult.verdict.toLowerCase() == 'safe';
+            widget.onScanComplete!(isSafe);
           }
 
-          // Navigate to cached results page
           Navigator.pushReplacement(
             context,
             MaterialPageRoute(
@@ -522,62 +790,33 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
             ),
           );
         }
-        return; // Don't make API call
+        return;
       }
-      // Get API key from secure storage
+
       final apiKey = await SecureSecrets.getVirusTotalApiKey();
 
+      // No VT API key -> automatically run EMBER2024 Layer 2
       if (apiKey == null || apiKey.isEmpty) {
-        // No VirusTotal API key — fall back to EMBER2024 Layer 2 if we have the file
         if (file != null) {
           final emberResult = await _runEmberLayer2(file, fileName);
-          if (mounted) setState(() => _isScanning = false);
-
           if (emberResult != null) {
-            final emberVerdict = emberResult['verdict']?.toString() ?? 'Unknown';
-            final prob = (emberResult['malicious_probability'] as num?)?.toDouble() ?? 0.0;
-            final payload = <String, dynamic>{
-              'display_name': fileName,
-              'ember_result': emberResult,
-            };
-            await HistoryManager.saveHistoryItem(
-              HistoryItem(
-                id: DateTime.now().millisecondsSinceEpoch.toString(),
-                type: 'File',
-                name: sha256Hash,
-                verdict: emberVerdict,
-                detectionStats:
-                    'EMBER2024 (${emberResult['file_type']}): ${(prob * 100).toStringAsFixed(1)}% risk',
-                timestamp: DateTime.now(),
-                fullData: payload,
-              ),
+            await _finalizeAndOpenResults(
+              sha256Hash: sha256Hash,
+              fileName: fileName,
+              vtPayload: const {},
+              hasUsableVt: false,
+              malicious: 0,
+              suspicious: 0,
+              totalEngines: 0,
+              emberResult: emberResult,
+              file: file,
             );
-            if (widget.onScanComplete != null) {
-              widget.onScanComplete!(emberVerdict.toLowerCase() == 'safe');
-            }
-            if (mounted) {
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => ScanResultsPage(
-                    fileName: fileName,
-                    sha256: sha256Hash,
-                    vtData: payload,
-                    emberData: emberResult,
-                    sourceFile: file,
-                    isNotFound: true,
-                  ),
-                ),
-              );
-            }
             return;
           }
         }
 
         if (mounted) {
-          setState(() {
-            _isScanning = false;
-          });
+          setState(() => _isScanning = false);
           showDialog(
             context: context,
             builder: (context) => AlertDialog(
@@ -587,7 +826,7 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
                 style: TextStyle(color: Colors.white),
               ),
               content: const Text(
-                'Add your VirusTotal API key in Settings for Layer 1 reputation lookup, or ensure internet access for EMBER2024 Layer 2 analysis.',
+                'Add your VirusTotal API key in Settings for Layer 1 scanning, or ensure internet access for EMBER2024 Layer 2 analysis.',
                 style: TextStyle(color: Colors.white70),
               ),
               actions: [
@@ -617,191 +856,93 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
         return;
       }
 
-      // Layer 1: VirusTotal hash lookup
+      // Layer 1a: Fast hash lookup first (instant & private if VT already knows it)
       final response = await http.get(
         Uri.parse('https://www.virustotal.com/api/v3/files/$sha256Hash'),
-        headers: {
-          'x-apikey': apiKey,
-        },
+        headers: {'x-apikey': apiKey},
       ).timeout(const Duration(seconds: 30));
 
+      Map<String, dynamic>? vtData;
       if (response.statusCode == 200) {
-        // Success - file found in VT database
-        final dynamic decodedData = json.decode(response.body);
-        final Map<String, dynamic> data =
-            Map<String, dynamic>.from(decodedData as Map);
-
-        // Extract stats for history
-        int malicious = 0;
-        int suspicious = 0;
-        int totalEngines = 0;
-        bool hasUsableAnalysis = false;
-        String verdict = 'Unknown';
-
-        try {
-          final attributes =
-              data['data']?['attributes'] as Map<String, dynamic>?;
-          if (attributes != null) {
-            final stats =
-                attributes['last_analysis_stats'] as Map<String, dynamic>?;
-            if (stats != null) {
-              malicious = (stats['malicious'] as int?) ?? 0;
-              suspicious = (stats['suspicious'] as int?) ?? 0;
-              final int undetected = (stats['undetected'] as int?) ?? 0;
-              final int harmless = (stats['harmless'] as int?) ?? 0;
-              final int usableEngines =
-                  malicious + suspicious + undetected + harmless;
-              totalEngines = stats.values
-                  .whereType<num>()
-                  .fold<int>(0, (sum, value) => sum + value.toInt());
-              hasUsableAnalysis = usableEngines > 0;
-
-              if (malicious > 0 || suspicious > 0) {
-                verdict = 'Malicious';
-              } else if (hasUsableAnalysis) {
-                verdict = 'Safe';
-              } else {
-                verdict = 'Unknown';
-              }
-            }
-          }
-        } catch (e) {}
-
-        // If VT returned no usable analysis, run EMBER2024 Layer 2
-        Map<String, dynamic>? emberResult;
-        if (!hasUsableAnalysis && file != null) {
-          emberResult = await _runEmberLayer2(file, fileName);
-          if (emberResult != null) {
-            verdict = emberResult['verdict']?.toString() ?? verdict;
-          }
-        }
-
-        if (mounted) setState(() => _isScanning = false);
-
-        final fullPayload = <String, dynamic>{
-          ...data,
-          'display_name': fileName,
-          if (emberResult != null) 'ember_result': emberResult,
-        };
-
-        // Save to history
-        final historyItem = HistoryItem(
-          id: DateTime.now().millisecondsSinceEpoch.toString(),
-          type: 'File',
-          name: sha256Hash,
-          verdict: verdict,
-          detectionStats: hasUsableAnalysis
-              ? '$malicious/$totalEngines vendors flagged'
-              : (emberResult != null
-                  ? 'EMBER2024 (${emberResult['file_type']}): ${((emberResult['malicious_probability'] as num? ?? 0) * 100).toStringAsFixed(1)}% risk'
-                  : 'VirusTotal has not analyzed this file before'),
-          timestamp: DateTime.now(),
-          fullData: fullPayload,
-        );
-        await HistoryManager.saveHistoryItem(historyItem);
-
-        // Call completion callback if provided
-        if (widget.onScanComplete != null) {
-          final isSafe = hasUsableAnalysis
-              ? (malicious == 0 && suspicious == 0)
-              : (emberResult?['verdict']?.toString().toLowerCase() == 'safe');
-          widget.onScanComplete!(isSafe);
-        }
-
-        if (mounted) {
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(
-              builder: (context) => ScanResultsPage(
-                fileName: fileName,
-                sha256: sha256Hash,
-                vtData: fullPayload,
-                emberData: emberResult,
-                sourceFile: file,
-                isNotFound: !hasUsableAnalysis,
-              ),
-            ),
-          );
-        }
-      } else if (response.statusCode == 404) {
-        // File not found in VT database -> invoke Layer 2 (EMBER2024)
-        final emberResult = await _runEmberLayer2(file, fileName);
-        if (mounted) setState(() => _isScanning = false);
-
-        final notFoundData = <String, dynamic>{
-          'data': {
-            'attributes': {
-              'last_analysis_stats': {
-                'malicious': 0,
-                'suspicious': 0,
-                'undetected': 0,
-                'harmless': 0,
-              },
-              'last_analysis_results': {},
-              'cybersecurity_toolkit_status': 'not_analyzed',
-            }
-          },
-          'display_name': fileName,
-          if (emberResult != null) 'ember_result': emberResult,
-        };
-
-        final verdict = emberResult != null
-            ? (emberResult['verdict']?.toString() ?? 'Unknown')
-            : 'Unknown';
-        final statsText = emberResult != null
-            ? 'EMBER2024 (${emberResult['file_type']}): ${((emberResult['malicious_probability'] as num? ?? 0) * 100).toStringAsFixed(1)}% risk'
-            : 'VirusTotal has never analyzed this file';
-
-        // Save to history
-        final historyItem = HistoryItem(
-          id: DateTime.now().millisecondsSinceEpoch.toString(),
-          type: 'File',
-          name: sha256Hash,
-          verdict: verdict,
-          detectionStats: statsText,
-          timestamp: DateTime.now(),
-          fullData: notFoundData,
-        );
-        await HistoryManager.saveHistoryItem(historyItem);
-
-        if (widget.onScanComplete != null && emberResult != null) {
-          widget.onScanComplete!(verdict.toLowerCase() == 'safe');
-        }
-
-        if (mounted) {
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(
-              builder: (context) => ScanResultsPage(
-                fileName: fileName,
-                sha256: sha256Hash,
-                vtData: notFoundData,
-                emberData: emberResult,
-                sourceFile: file,
-                isNotFound: true,
-              ),
-            ),
-          );
+        final decoded = json.decode(response.body);
+        if (decoded is Map) {
+          vtData = Map<String, dynamic>.from(decoded);
         }
       } else if (response.statusCode == 401) {
-        if (mounted) setState(() => _isScanning = false);
-        // Invalid API key
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                  'Invalid API key. Please check your VirusTotal API key in Settings.'),
+                'Invalid VirusTotal API key. Running EMBER2024 Layer 2 instead.',
+              ),
               backgroundColor: Colors.red,
               duration: Duration(seconds: 5),
             ),
           );
         }
-      } else {
-        if (mounted) setState(() => _isScanning = false);
-        // Other error
-        throw Exception(
-            'VirusTotal API error: ${response.statusCode} - ${response.body}');
+      } else if (response.statusCode != 404) {
+        debugPrint('[VT LOOKUP] HTTP ${response.statusCode}');
       }
+
+      var summary = _extractVtSummary(vtData);
+      bool hasUsableVt = summary['hasUsableAnalysis'] as bool;
+
+      // Layer 1b: File unknown / no usable VT result -> offer direct upload & poll
+      if (!hasUsableVt &&
+          file != null &&
+          (response.statusCode == 404 || response.statusCode == 200)) {
+        if (mounted) setState(() => _isScanning = false);
+        final shouldUpload = await _confirmVirusTotalUpload(fileName);
+        if (shouldUpload) {
+          final uploadedReport =
+              await _uploadAndPollVirusTotal(file, fileName, apiKey);
+          if (uploadedReport != null) {
+            vtData = uploadedReport;
+            summary = _extractVtSummary(vtData);
+            hasUsableVt = summary['hasUsableAnalysis'] as bool;
+          }
+        }
+      }
+
+      final int malicious = summary['malicious'] as int;
+      final int suspicious = summary['suspicious'] as int;
+      final int totalEngines = summary['totalEngines'] as int;
+
+      // Layer 2: Automatically run EMBER2024 when VT has 0 detections OR no usable result
+      Map<String, dynamic>? emberResult;
+      final bool vtZeroDetections =
+          hasUsableVt && malicious == 0 && suspicious == 0;
+      if (file != null && (vtZeroDetections || !hasUsableVt)) {
+        emberResult = await _runEmberLayer2(file, fileName);
+      }
+
+      final fallbackPayload = vtData ??
+          <String, dynamic>{
+            'data': {
+              'attributes': {
+                'last_analysis_stats': {
+                  'malicious': 0,
+                  'suspicious': 0,
+                  'undetected': 0,
+                  'harmless': 0,
+                },
+                'last_analysis_results': {},
+                'cybersecurity_toolkit_status': 'not_analyzed',
+              }
+            },
+          };
+
+      await _finalizeAndOpenResults(
+        sha256Hash: sha256Hash,
+        fileName: fileName,
+        vtPayload: fallbackPayload,
+        hasUsableVt: hasUsableVt,
+        malicious: malicious,
+        suspicious: suspicious,
+        totalEngines: totalEngines,
+        emberResult: emberResult,
+        file: file,
+      );
     } on SocketException {
       setState(() {
         _isScanning = false;
@@ -994,7 +1135,7 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
               ),
               const SizedBox(height: 12),
               const Text(
-                'Layer 1: VirusTotal SHA-256 lookup\nLayer 2: EMBER2024 static ML (APK, PDF, ELF, PE)',
+                'Layer 1: VirusTotal (hash check → live upload if new)\nLayer 2: EMBER2024 ML (runs automatically on 0 VT detections)',
                 style: TextStyle(
                   color: Colors.white70,
                   fontSize: 13.5,
@@ -1342,6 +1483,21 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
       headerSubtitle = 'VirusTotal has no previous usable analysis';
       headerColor = Colors.orange;
       headerIcon = Icons.help_outline_rounded;
+    } else if (isSafe && emberVerdict == 'Malicious') {
+      headerTitle = 'Evasive Threat Flagged';
+      headerSubtitle = '0 VT detections — flagged by EMBER2024 Layer 2';
+      headerColor = Colors.red;
+      headerIcon = Icons.dangerous;
+    } else if (isSafe && emberVerdict == 'Suspicious') {
+      headerTitle = 'Suspicious File';
+      headerSubtitle = '0 VT detections — elevated risk per EMBER2024 Layer 2';
+      headerColor = Colors.orange;
+      headerIcon = Icons.warning_amber_rounded;
+    } else if (isSafe && emberVerdict == 'Safe') {
+      headerTitle = 'Clean (2-Layer Check)';
+      headerSubtitle = 'VirusTotal (0 flags) & EMBER2024 found no threats';
+      headerColor = Colors.green;
+      headerIcon = Icons.verified_user;
     } else if (isSafe) {
       headerTitle = 'No Threats Flagged';
       headerSubtitle = 'No participating vendor flagged this item';
@@ -1349,7 +1505,9 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
       headerIcon = Icons.check_circle;
     } else {
       headerTitle = 'Threats Detected';
-      headerSubtitle = 'Do not open or run this file';
+      headerSubtitle = emberVerdict == 'Malicious'
+          ? 'Confirmed by VirusTotal & EMBER2024'
+          : 'Do not open or run this file';
       headerColor = Colors.red;
       headerIcon = Icons.dangerous;
     }
@@ -1620,15 +1778,9 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
-                        color: isUnknown
-                            ? Colors.orange.withOpacity(0.1)
-                            : (isSafe
-                                ? Colors.green.withOpacity(0.1)
-                                : Colors.red.withOpacity(0.1)),
+                        color: headerColor.withOpacity(0.1),
                         border: Border.all(
-                          color: isUnknown
-                              ? Colors.orange
-                              : (isSafe ? Colors.green : Colors.red),
+                          color: headerColor,
                           width: 2,
                         ),
                         borderRadius: BorderRadius.circular(16),
@@ -1639,23 +1791,15 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
                           Row(
                             children: [
                               Icon(
-                                isUnknown
-                                    ? Icons.info_outline
-                                    : (isSafe
-                                        ? Icons.check_circle_outline
-                                        : Icons.warning_amber_rounded),
-                                color: isUnknown
-                                    ? Colors.orange
-                                    : (isSafe ? Colors.green : Colors.red),
+                                headerIcon,
+                                color: headerColor,
                                 size: 28,
                               ),
                               const SizedBox(width: 12),
                               Text(
                                 'Recommendation',
                                 style: TextStyle(
-                                  color: isUnknown
-                                      ? Colors.orange
-                                      : (isSafe ? Colors.green : Colors.red),
+                                  color: headerColor,
                                   fontSize: 18,
                                   fontWeight: FontWeight.bold,
                                 ),
@@ -1664,18 +1808,22 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            isUnknown && emberData != null
-                                ? (emberData['details']?.toString() ??
-                                    'EMBER2024 Layer 2 static analysis completed. VirusTotal had no prior record for this file.')
-                                : (isUnknown
-                                    ? 'VirusTotal has never analyzed this file or hash before, or it has no usable previous result. This is an unknown result, not a safe result. Only use the file when you trust its source, or submit it for a fresh analysis.'
-                                    : (isSafe
-                                        ? 'No participating security vendor flagged this analyzed item at the time of this lookup. This is a useful signal, but it is not a guarantee that the file is completely safe.'
-                                        : 'Warning! This file has been flagged as malicious or suspicious. Do not open or execute it unless you are handling it inside an isolated analysis environment.')),
+                            isSafe && emberVerdict == 'Malicious'
+                                ? 'Warning! VirusTotal reported 0 detections, but EMBER2024 Layer 2 flagged this file as potentially malicious (possible evasive/zero-day threat). Do not open or install it unless verified from a trusted source.'
+                                : (isSafe && emberVerdict == 'Suspicious'
+                                    ? 'Caution: VirusTotal reported 0 detections, but EMBER2024 Layer 2 detected suspicious static characteristics. Proceed carefully and verify the source.'
+                                    : (isUnknown && emberData != null
+                                        ? (emberData['details']?.toString() ??
+                                            'EMBER2024 Layer 2 static analysis completed. VirusTotal had no prior record for this file.')
+                                        : (isUnknown
+                                            ? 'VirusTotal has never analyzed this file or hash before, or it has no usable previous result. This is an unknown result, not a safe result. Only use the file when you trust its source.'
+                                            : (isSafe && emberVerdict == 'Safe'
+                                                ? 'Neither VirusTotal nor EMBER2024 Layer 2 detected malicious indicators. This is a strong safety signal, though no automated check can guarantee 100% safety.'
+                                                : (isSafe
+                                                    ? 'No participating security vendor flagged this analyzed item at the time of this lookup. This is a useful signal, but it is not a guarantee that the file is completely safe.'
+                                                    : 'Warning! This file has been flagged as malicious or suspicious. Do not open or execute it unless you are handling it inside an isolated analysis environment.'))))),
                             style: TextStyle(
-                              color: isUnknown
-                                  ? Colors.orange
-                                  : (isSafe ? Colors.green : Colors.red),
+                              color: headerColor,
                               fontSize: 14,
                               height: 1.5,
                             ),
