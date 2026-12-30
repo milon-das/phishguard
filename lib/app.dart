@@ -46,6 +46,7 @@ part 'features/data_breach/data_breach_service.dart';
 part 'features/data_breach/data_breach_page.dart';
 part 'features/app_permissions/app_permissions_helpers.dart';
 part 'features/app_permissions/app_permissions_page.dart';
+part 'features/wifi_security/wifi_security_helpers.dart';
 part 'features/wifi_security/wifi_security_page.dart';
 part 'features/history/history_pages.dart';
 part 'features/settings/settings_page.dart';

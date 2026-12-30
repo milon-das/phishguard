@@ -24,6 +24,9 @@ class WiFiSecurityAssessment {
   final List<String> strengths;
   final List<String> warnings;
   final List<String> recommendations;
+  final Map<String, dynamic>? connectionJson;
+  final List<String> downgradeWarnings;
+  final bool possibleEvilTwin;
 
   const WiFiSecurityAssessment({
     required this.ssid,
@@ -47,6 +50,9 @@ class WiFiSecurityAssessment {
     required this.strengths,
     required this.warnings,
     required this.recommendations,
+    this.connectionJson,
+    this.downgradeWarnings = const <String>[],
+    this.possibleEvilTwin = false,
   });
 
   String get strengthLabel {
@@ -87,6 +93,9 @@ class WiFiSecurityAssessment {
         'strengths': strengths,
         'warnings': warnings,
         'recommendations': recommendations,
+        'connection': connectionJson,
+        'downgrade_warnings': downgradeWarnings,
+        'possible_evil_twin': possibleEvilTwin,
         'privacy_note':
             'Wi-Fi details were analyzed locally on this device and were not uploaded.',
       };
@@ -134,6 +143,11 @@ class WiFiSecurityAssessment {
       strengths: readList('strengths'),
       warnings: readList('warnings'),
       recommendations: readList('recommendations'),
+      connectionJson: json['connection'] is Map
+          ? Map<String, dynamic>.from(json['connection'] as Map)
+          : null,
+      downgradeWarnings: readList('downgrade_warnings'),
+      possibleEvilTwin: json['possible_evil_twin'] == true,
     );
   }
 }
@@ -446,6 +460,14 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
   );
   bool _showWifiPassword = false;
   bool _rememberWifiPassword = false;
+  NetworkConnectionSecurity _connection = const NetworkConnectionSecurity();
+  TwinAnalysisResult _twinAnalysis = const TwinAnalysisResult();
+  List<String> _downgradeWarnings = const <String>[];
+  List<NearbyWiFiEntry> _nearbyNetworks = const <NearbyWiFiEntry>[];
+  bool _isPinned = false;
+  bool _showNearby = false;
+  bool _isRunningProbes = false;
+  ActiveProbeResult? _probeResult;
 
   @override
   void initState() {
@@ -610,6 +632,7 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
       _isLoading = true;
       _errorMessage = null;
       _assessment = null;
+      _probeResult = null;
     });
 
     try {
@@ -633,34 +656,43 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
       }
 
       final networkInfo = NetworkInfo();
+      final nativeConnMap = await DeviceInspectionService.getNetworkSecurityDetails();
+      final connection = NetworkConnectionSecurity.fromMap(nativeConnMap);
+
       final ssid = _cleanSsid(await networkInfo.getWifiName());
       final rawBssid = await networkInfo.getWifiBSSID();
       final bssid = _isUsableBssid(rawBssid) ? rawBssid!.trim() : '';
-      final localIp = (await networkInfo.getWifiIP())?.trim() ?? '';
-      final gatewayIp = (await networkInfo.getWifiGatewayIP())?.trim() ?? '';
+      final rawLocalIp = (await networkInfo.getWifiIP())?.trim() ?? '';
+      final localIp = rawLocalIp.isNotEmpty ? rawLocalIp : connection.localLinkIp;
+      final rawGatewayIp = (await networkInfo.getWifiGatewayIP())?.trim() ?? '';
+      final gatewayIp =
+          rawGatewayIp.isNotEmpty ? rawGatewayIp : connection.routeGateway;
 
-      if (ssid.isEmpty && bssid.isEmpty) {
+      if (ssid.isEmpty && bssid.isEmpty && !connection.wifiConnected) {
         throw const FormatException(
             'No active Wi-Fi connection was detected. Connect to a Wi-Fi network and try again.');
       }
 
       // Ask Android for a fresh scan when possible. If scanning is throttled,
       // getScannedResults still provides the latest results cached by Android.
-      final canStart =
-          await WiFiScan.instance.canStartScan(askPermissions: true);
-      if (canStart == CanStartScan.yes) {
-        await WiFiScan.instance.startScan();
-        await Future.delayed(const Duration(seconds: 2));
+      List<WiFiAccessPoint> accessPoints = const [];
+      try {
+        final canStart =
+            await WiFiScan.instance.canStartScan(askPermissions: true);
+        if (canStart == CanStartScan.yes) {
+          await WiFiScan.instance.startScan();
+          await Future.delayed(const Duration(seconds: 2));
+        }
+
+        final canGet =
+            await WiFiScan.instance.canGetScannedResults(askPermissions: true);
+        if (canGet == CanGetScannedResults.yes) {
+          accessPoints = await WiFiScan.instance.getScannedResults();
+        }
+      } catch (_) {
+        // Proceed with LinkProperties/connection checks even if scan API is throttled.
       }
 
-      final canGet =
-          await WiFiScan.instance.canGetScannedResults(askPermissions: true);
-      if (canGet != CanGetScannedResults.yes) {
-        throw FormatException(
-            'Android could not provide Wi-Fi scan results (${canGet.name}). Make sure Wi-Fi and Location are enabled, then try again.');
-      }
-
-      final accessPoints = await WiFiScan.instance.getScannedResults();
       WiFiAccessPoint? currentAccessPoint;
 
       if (bssid.isNotEmpty) {
@@ -685,23 +717,193 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
         }
       }
 
-      final assessment = WiFiSecurityAnalyzer.analyze(
-        ssid: ssid.isNotEmpty
-            ? ssid
-            : _cleanSsid(currentAccessPoint?.ssid).isNotEmpty
-                ? _cleanSsid(currentAccessPoint?.ssid)
-                : 'Connected Wi-Fi',
-        bssid: bssid.isNotEmpty
-            ? bssid
-            : currentAccessPoint?.bssid ?? 'Unavailable',
+      final resolvedSsid = ssid.isNotEmpty
+          ? ssid
+          : _cleanSsid(currentAccessPoint?.ssid).isNotEmpty
+              ? _cleanSsid(currentAccessPoint?.ssid)
+              : 'Connected Wi-Fi';
+      final resolvedBssid = bssid.isNotEmpty
+          ? bssid
+          : currentAccessPoint?.bssid ?? 'Unavailable';
+      final resolvedFreq = (currentAccessPoint?.frequency ?? 0) > 0
+          ? currentAccessPoint!.frequency
+          : connection.frequencyMhz;
+      final pluginStandard = currentAccessPoint == null
+          ? 'Unknown'
+          : _wifiStandardLabel(currentAccessPoint.standard);
+      final resolvedStandard = WiFiSecurityHelpers.wifiStandardFromAndroidInt(
+        connection.wifiStandardInt,
+        pluginStandard,
+      );
+
+      final baseAssessment = WiFiSecurityAnalyzer.analyze(
+        ssid: resolvedSsid,
+        bssid: resolvedBssid,
         capabilities: currentAccessPoint?.capabilities ?? '',
         signalLevel: currentAccessPoint?.level ?? -127,
-        frequency: currentAccessPoint?.frequency ?? 0,
-        wifiStandard: currentAccessPoint == null
-            ? 'Unknown'
-            : _wifiStandardLabel(currentAccessPoint.standard),
+        frequency: resolvedFreq,
+        wifiStandard: resolvedStandard,
         localIp: localIp.isNotEmpty ? localIp : 'Unavailable',
         gatewayIp: gatewayIp.isNotEmpty ? gatewayIp : 'Unavailable',
+      );
+
+      // Build nearby comparison list (safest first, Evil Twin flags).
+      final nearby = <NearbyWiFiEntry>[];
+      final seenBssid = <String>{};
+      for (final ap in accessPoints) {
+        final apSsid = _cleanSsid(ap.ssid);
+        if (apSsid.isEmpty) continue;
+        final apBssid = ap.bssid.trim().toLowerCase();
+        if (!seenBssid.add(apBssid)) continue;
+        final mini = WiFiSecurityAnalyzer.analyze(
+          ssid: apSsid,
+          bssid: ap.bssid,
+          capabilities: ap.capabilities,
+          signalLevel: ap.level,
+          frequency: ap.frequency,
+          wifiStandard: _wifiStandardLabel(ap.standard),
+          localIp: '',
+          gatewayIp: '',
+        );
+        nearby.add(NearbyWiFiEntry(
+          ssid: apSsid,
+          bssid: ap.bssid,
+          capabilities: ap.capabilities,
+          level: ap.level,
+          frequency: ap.frequency,
+          protocol: mini.securityProtocol,
+          score: mini.score,
+          isConnected: (bssid.isNotEmpty && apBssid == bssid.toLowerCase()),
+          possibleEvilTwin: false,
+        ));
+      }
+      nearby.sort((a, b) {
+        if (a.isConnected != b.isConnected) return a.isConnected ? -1 : 1;
+        if (a.score != b.score) return b.score.compareTo(a.score);
+        return b.level.compareTo(a.level);
+      });
+
+      final twinAnalysis = WiFiSecurityHelpers.analyzeNearbyTwins(
+        connectedSsid: resolvedSsid,
+        connectedBssid: resolvedBssid,
+        connectedProtocol: baseAssessment.securityProtocol,
+        allNearby: nearby,
+      );
+
+      final annotatedNearby = nearby
+          .map((e) => (e.ssid == resolvedSsid && twinAnalysis.possibleEvilTwin)
+              ? NearbyWiFiEntry(
+                  ssid: e.ssid,
+                  bssid: e.bssid,
+                  capabilities: e.capabilities,
+                  level: e.level,
+                  frequency: e.frequency,
+                  protocol: e.protocol,
+                  score: e.score,
+                  isConnected: e.isConnected,
+                  possibleEvilTwin: true,
+                )
+              : e)
+          .toList();
+
+      // Compare against pinned trusted baseline (or most recent prior scan).
+      final trustedPin = await WiFiSecurityHelpers.getTrustedPin(resolvedSsid);
+      var downgradeWarnings = const <String>[];
+      if (trustedPin != null) {
+        downgradeWarnings = WiFiSecurityHelpers.compareWithBaseline(
+          current: baseAssessment,
+          baseline: trustedPin,
+          isTrustedPin: true,
+        );
+      } else {
+        try {
+          final history = await HistoryManager.loadHistory();
+          for (final item in history) {
+            if (item.type == 'WiFi Security' &&
+                item.name.trim().toLowerCase() == resolvedSsid.toLowerCase() &&
+                item.fullData != null) {
+              downgradeWarnings = WiFiSecurityHelpers.compareWithBaseline(
+                current: baseAssessment,
+                baseline: item.fullData!,
+                isTrustedPin: false,
+              );
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Enrich warnings/recommendations with live LinkProperties findings.
+      final extraWarnings = <String>[
+        ...baseAssessment.warnings,
+        if (twinAnalysis.possibleEvilTwin) ...twinAnalysis.findings,
+        ...downgradeWarnings,
+        if (connection.hasHttpProxy)
+          'Active HTTP proxy detected (${connection.httpProxyHost.isNotEmpty ? '${connection.httpProxyHost}:${connection.httpProxyPort}' : connection.httpProxyPac}) — traffic may be inspected.',
+        if (connection.captivePortal)
+          'This Wi-Fi uses a captive portal login page — avoid entering bank or email passwords inside it.',
+      ];
+      final extraStrengths = <String>[
+        ...baseAssessment.strengths,
+        if (connection.vpnActive) 'An active VPN tunnel is protecting your traffic.',
+        if (connection.privateDnsActive)
+          'Encrypted Private DNS (DoT) is active${connection.privateDnsServerName.isNotEmpty ? ' (${connection.privateDnsServerName})' : ''}.',
+      ];
+      final extraRecs = <String>[
+        ...baseAssessment.recommendations,
+        if (!connection.privateDnsActive && !connection.vpnActive)
+          'Turn on Android Private DNS (Automatic or dns.google / one.one.one.one) to hide DNS lookups.',
+        if (baseAssessment.band == '2.4 GHz' &&
+            (baseAssessment.securityProtocol == 'Open' ||
+                baseAssessment.securityProtocol == 'WEP'))
+          'Public 2.4 GHz hotspots are easy to spoof from far away — switch to cellular data for sensitive tasks.',
+      ];
+
+      var adjustedScore = baseAssessment.score;
+      if (twinAnalysis.possibleEvilTwin) adjustedScore = (adjustedScore - 35).clamp(0, 100);
+      if (connection.hasHttpProxy) adjustedScore = (adjustedScore - 20).clamp(0, 100);
+      if (downgradeWarnings.any((w) => w.startsWith('Security downgrade'))) {
+        adjustedScore = (adjustedScore - 25).clamp(0, 100);
+      }
+      if (connection.vpnActive) adjustedScore = (adjustedScore + 5).clamp(0, 100);
+
+      final adjustedStrength = baseAssessment.securityProtocol == 'Unknown' &&
+              !twinAnalysis.possibleEvilTwin &&
+              !connection.hasHttpProxy
+          ? WiFiSecurityStrength.unknown
+          : adjustedScore >= 85
+              ? WiFiSecurityStrength.strong
+              : adjustedScore >= 60
+                  ? WiFiSecurityStrength.moderate
+                  : adjustedScore >= 25
+                      ? WiFiSecurityStrength.weak
+                      : WiFiSecurityStrength.critical;
+
+      final assessment = WiFiSecurityAssessment(
+        ssid: baseAssessment.ssid,
+        bssid: baseAssessment.bssid,
+        securityProtocol: baseAssessment.securityProtocol,
+        authentication: baseAssessment.authentication,
+        encryption: baseAssessment.encryption,
+        capabilities: baseAssessment.capabilities,
+        pmfStatus: baseAssessment.pmfStatus,
+        wpsStatus: baseAssessment.wpsStatus,
+        wifiStandard: baseAssessment.wifiStandard,
+        band: baseAssessment.band,
+        channel: baseAssessment.channel,
+        frequency: baseAssessment.frequency,
+        signalLevel: baseAssessment.signalLevel,
+        signalQuality: baseAssessment.signalQuality,
+        localIp: baseAssessment.localIp,
+        gatewayIp: baseAssessment.gatewayIp,
+        score: adjustedScore,
+        strength: adjustedStrength,
+        strengths: extraStrengths.toSet().toList(growable: false),
+        warnings: extraWarnings.toSet().toList(growable: false),
+        recommendations: extraRecs.toSet().toList(growable: false),
+        connectionJson: connection.toJson(),
+        downgradeWarnings: downgradeWarnings,
+        possibleEvilTwin: twinAnalysis.possibleEvilTwin,
       );
 
       await HistoryManager.saveHistoryItem(
@@ -723,6 +925,11 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
       if (!mounted) return;
       setState(() {
         _assessment = assessment;
+        _connection = connection;
+        _twinAnalysis = twinAnalysis;
+        _downgradeWarnings = downgradeWarnings;
+        _nearbyNetworks = annotatedNearby;
+        _isPinned = trustedPin != null;
         _wifiPasswordController.text = rememberedPassword ?? '';
         _rememberWifiPassword = rememberedPassword?.isNotEmpty ?? false;
         _showWifiPassword = false;
@@ -906,18 +1113,69 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
     );
   }
 
+  Future<void> _togglePinTrusted() async {
+    final assessment = _assessment;
+    if (assessment == null) return;
+    if (_isPinned) {
+      await WiFiSecurityHelpers.removeTrustedPin(assessment.ssid);
+    } else {
+      await WiFiSecurityHelpers.setTrustedPin(assessment);
+    }
+    if (!mounted) return;
+    setState(() {
+      _isPinned = !_isPinned;
+      if (_isPinned) _downgradeWarnings = const <String>[];
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _isPinned
+              ? 'Pinned "${assessment.ssid}" as trusted — we will alert if its security or router changes.'
+              : 'Removed trusted pin for "${assessment.ssid}".',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _runActiveProbes() async {
+    final assessment = _assessment;
+    if (assessment == null || _isRunningProbes) return;
+    setState(() => _isRunningProbes = true);
+    try {
+      final result = await WiFiSecurityHelpers.runActiveNetworkProbes(
+        gatewayIp: assessment.gatewayIp,
+      );
+      if (!mounted) return;
+      setState(() {
+        _probeResult = result;
+        _isRunningProbes = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isRunningProbes = false);
+    }
+  }
+
   Widget _buildAssessment(WiFiSecurityAssessment assessment) {
     final color = _strengthColor(assessment.strength);
+    final verdict = WiFiSecurityHelpers.computePlainEnglishVerdict(
+      assessment: assessment,
+      connection: _connection,
+      twinAnalysis: _twinAnalysis,
+      downgradeWarnings: _downgradeWarnings,
+    );
+    final dnsInfos = WiFiSecurityHelpers.classifyDnsServers(_connection.dnsServers);
+
     return RefreshIndicator(
       onRefresh: _analyzeCurrentWiFi,
       color: CyberPalette.accent,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(20),
         children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(22),
+            padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: color.withOpacity(0.13),
               borderRadius: BorderRadius.circular(16),
@@ -926,33 +1184,70 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
             child: Column(
               children: [
                 Icon(_strengthIcon(assessment.strength),
-                    color: color, size: 58),
-                const SizedBox(height: 12),
+                    color: color, size: 52),
+                const SizedBox(height: 10),
                 Text(
                   '${assessment.strengthLabel} Wi-Fi Security',
                   style: TextStyle(
                     color: color,
-                    fontSize: 22,
+                    fontSize: 21,
                     fontWeight: FontWeight.bold,
                   ),
                   textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Security rating: ${assessment.score}/100',
-                  style: const TextStyle(color: Colors.white, fontSize: 16),
-                ),
                 const SizedBox(height: 6),
                 Text(
-                  assessment.securityProtocol,
-                  style: const TextStyle(color: Colors.white70, fontSize: 14),
+                  'Security rating: ${assessment.score}/100  •  ${assessment.securityProtocol}',
+                  style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                  textAlign: TextAlign.center,
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 24),
-          _sectionTitle('Current Network'),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
+          _buildPlainEnglishVerdictCard(verdict),
+          if (_twinAnalysis.possibleEvilTwin) ...[
+            const SizedBox(height: 14),
+            _buildAlertBanner(
+              title: 'Possible Evil Twin / Fake Hotspot',
+              body: _twinAnalysis.findings.join('\n'),
+              color: CyberPalette.danger,
+            ),
+          ],
+          if (_downgradeWarnings.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            _buildAlertBanner(
+              title: _isPinned ? 'Trusted Router Changed' : 'Changed Since Last Scan',
+              body: _downgradeWarnings.join('\n'),
+              color: CyberPalette.amber,
+            ),
+          ],
+          const SizedBox(height: 20),
+          _sectionTitle('Connection Shield'),
+          const SizedBox(height: 10),
+          _buildConnectionShieldCard(dnsInfos),
+          const SizedBox(height: 20),
+          _sectionTitle('Active Interception Check (Optional)'),
+          const SizedBox(height: 10),
+          _buildActiveProbesCard(),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(child: _sectionTitle('Current Network')),
+              TextButton.icon(
+                onPressed: _togglePinTrusted,
+                icon: Icon(
+                  _isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                  size: 16,
+                ),
+                label: Text(
+                  _isPinned ? 'Pinned' : 'Pin trusted',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           _card(
             children: [
               _infoRow(Icons.wifi, 'Network name', assessment.ssid),
@@ -963,15 +1258,52 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
               _infoRow(Icons.lan_outlined, 'Local IP', assessment.localIp),
               _divider(),
               _infoRow(Icons.alt_route, 'Gateway', assessment.gatewayIp),
+              if (_connection.linkSpeedMbps > 0) ...[
+                _divider(),
+                _infoRow(Icons.speed_rounded, 'Link speed',
+                    '${_connection.linkSpeedMbps} Mbps'),
+              ],
             ],
           ),
-          const SizedBox(height: 24),
+          if (_twinAnalysis.likelyMesh && _twinAnalysis.findings.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: CyberPalette.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: CyberPalette.outline.withOpacity(0.55)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.hub_outlined, color: CyberPalette.cyan, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _twinAnalysis.findings.first,
+                      style: const TextStyle(
+                        color: CyberPalette.textSecondary,
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_nearbyNetworks.length > 1) ...[
+            const SizedBox(height: 20),
+            _buildNearbyComparisonCard(),
+          ],
+          const SizedBox(height: 20),
           _sectionTitle('Share this Wi-Fi'),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           _buildWifiSharingCard(assessment),
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
           _sectionTitle('Wireless Details'),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           _card(
             children: [
               _infoRow(Icons.security, 'Security protocol',
@@ -1114,6 +1446,7 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
               controller: _wifiPasswordController,
               obscureText: !_showWifiPassword,
               enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
               autocorrect: false,
               keyboardType: TextInputType.visiblePassword,
               onChanged: (_) => setState(() {}),
@@ -1135,6 +1468,44 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
                 ),
               ),
             ),
+            if (_wifiPasswordController.text.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Builder(builder: (_) {
+                final st = DataBreachHelpers.evaluateLocalPasswordStrength(
+                  _wifiPasswordController.text,
+                );
+                final score = st['score'] as int? ?? 0;
+                final barColor = score <= 1
+                    ? CyberPalette.danger
+                    : score == 2
+                        ? CyberPalette.amber
+                        : CyberPalette.success;
+                return Row(
+                  children: [
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(5),
+                        child: LinearProgressIndicator(
+                          value: (score + 1) / 5.0,
+                          minHeight: 5,
+                          color: barColor,
+                          backgroundColor: CyberPalette.surfaceAlt,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Wi-Fi strength: ${st['label']}',
+                      style: TextStyle(
+                        color: barColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                );
+              }),
+            ],
             const SizedBox(height: 8),
             SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
@@ -1213,6 +1584,479 @@ class _WiFiSecurityPageState extends State<WiFiSecurityPage>
               label: const Text('Open Android Wi-Fi settings'),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Color _toneColor(String tone) {
+    if (tone == 'good') return CyberPalette.success;
+    if (tone == 'danger') return CyberPalette.danger;
+    return CyberPalette.amber;
+  }
+
+  Widget _buildPlainEnglishVerdictCard(PlainEnglishWiFiVerdict verdict) {
+    Widget row(IconData icon, String question, String answer, String tone) {
+      final c = _toneColor(tone);
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: c, size: 19),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  question,
+                  style: const TextStyle(
+                    color: CyberPalette.textSecondary,
+                    fontSize: 11.5,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  answer,
+                  style: TextStyle(
+                    color: c,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: CyberPalette.surfaceRaised,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: CyberPalette.outline.withOpacity(0.7)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Plain-English summary',
+            style: TextStyle(
+              color: CyberPalette.textPrimary,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 12),
+          row(
+            Icons.account_balance_outlined,
+            'Safe for banking?',
+            verdict.bankingLabel,
+            verdict.bankingTone,
+          ),
+          const SizedBox(height: 10),
+          row(
+            Icons.visibility_outlined,
+            'Can the Wi-Fi owner see sites you visit?',
+            verdict.browsingLabel,
+            verdict.browsingTone,
+          ),
+          const SizedBox(height: 10),
+          row(
+            Icons.hearing_disabled_outlined,
+            'Protected from nearby snoopers?',
+            verdict.snoopingLabel,
+            verdict.snoopingTone,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAlertBanner({
+    required String title,
+    required String body,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.warning_amber_rounded, color: color, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  body,
+                  style: const TextStyle(
+                    color: CyberPalette.textPrimary,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConnectionShieldCard(List<DnsServerInfo> dnsInfos) {
+    Widget statusLine(IconData icon, String label, String value, Color color) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(
+          children: [
+            Icon(icon, color: color, size: 19),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                style: const TextStyle(color: CyberPalette.textSecondary, fontSize: 12.5),
+              ),
+            ),
+            Flexible(
+              child: Text(
+                value,
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: CyberPalette.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: CyberPalette.outline.withOpacity(0.55)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          statusLine(
+            Icons.vpn_lock_rounded,
+            'VPN protection',
+            _connection.vpnActive ? 'ON (protected)' : 'OFF',
+            _connection.vpnActive ? CyberPalette.success : CyberPalette.amber,
+          ),
+          statusLine(
+            Icons.dns_outlined,
+            'Private DNS (DoT)',
+            _connection.privateDnsActive
+                ? (_connection.privateDnsServerName.isNotEmpty
+                    ? _connection.privateDnsServerName
+                    : 'Encrypted')
+                : 'Off / Automatic',
+            _connection.privateDnsActive ? CyberPalette.success : CyberPalette.amber,
+          ),
+          statusLine(
+            Icons.swap_horiz_rounded,
+            'HTTP proxy / PAC',
+            _connection.hasHttpProxy ? 'DETECTED' : 'None',
+            _connection.hasHttpProxy ? CyberPalette.danger : CyberPalette.success,
+          ),
+          statusLine(
+            Icons.login_rounded,
+            'Captive portal',
+            _connection.captivePortal ? 'Detected (login page)' : 'None',
+            _connection.captivePortal ? CyberPalette.amber : CyberPalette.success,
+          ),
+          if (dnsInfos.isNotEmpty) ...[
+            const Divider(color: Colors.white12, height: 18),
+            const Text(
+              'Active DNS servers',
+              style: TextStyle(
+                color: CyberPalette.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            ...dnsInfos.map(
+              (d) => Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SelectableText(
+                        d.address,
+                        style: const TextStyle(
+                          color: CyberPalette.textPrimary,
+                          fontSize: 12,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                    Text(
+                      d.label,
+                      style: TextStyle(
+                        color: d.classification == 'unknown_custom'
+                            ? CyberPalette.amber
+                            : CyberPalette.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: DeviceInspectionService.openNetworkSettings,
+                  icon: const Icon(Icons.dns_outlined, size: 16),
+                  label: const Text('Private DNS', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: DeviceInspectionService.openVpnSettings,
+                  icon: const Icon(Icons.vpn_key_outlined, size: 16),
+                  label: const Text('VPN settings', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActiveProbesCard() {
+    final res = _probeResult;
+    Widget probeRow(String title, bool ok, bool warn, String detail) {
+      final color = warn
+          ? CyberPalette.danger
+          : ok
+              ? CyberPalette.success
+              : CyberPalette.textSecondary;
+      final icon = warn
+          ? Icons.warning_amber_rounded
+          : ok
+              ? Icons.check_circle_outline_rounded
+              : Icons.info_outline_rounded;
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: color, size: 19),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: color,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    detail,
+                    style: const TextStyle(
+                      color: CyberPalette.textSecondary,
+                      fontSize: 11.5,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: CyberPalette.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: res != null && res.hasWarning
+              ? CyberPalette.danger.withOpacity(0.7)
+              : CyberPalette.outline.withOpacity(0.55),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Runs 3 quick checks only when you tap below: HTTPS certificate integrity, DNS hijack vs Cloudflare DoH, and local router HTTP/Telnet admin ports.',
+            style: TextStyle(
+              color: CyberPalette.textSecondary,
+              fontSize: 12,
+              height: 1.38,
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: _isRunningProbes ? null : _runActiveProbes,
+              icon: _isRunningProbes
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Color(0xFF002A22),
+                      ),
+                    )
+                  : const Icon(Icons.radar_rounded, size: 18),
+              label: Text(
+                _isRunningProbes
+                    ? 'Running checks...'
+                    : (res == null ? 'Run Active Check' : 'Run Again'),
+              ),
+            ),
+          ),
+          if (res != null) ...[
+            probeRow(
+              'HTTPS / TLS Integrity',
+              res.tlsOk,
+              res.tlsIntercepted || res.captiveRedirectDetected,
+              res.tlsDetail,
+            ),
+            probeRow(
+              'DNS Hijack Check',
+              res.dnsChecked && !res.dnsMismatch && !res.dnsReturnedPrivateIp,
+              res.dnsMismatch || res.dnsReturnedPrivateIp,
+              res.dnsDetail,
+            ),
+            probeRow(
+              'Local Router Admin Ports',
+              res.gatewayChecked && !res.gatewayTelnetOpen && !res.gatewayHttpOpen,
+              res.gatewayTelnetOpen || res.gatewayHttpOpen,
+              res.gatewayDetail,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNearbyComparisonCard() {
+    final visible = _showNearby ? _nearbyNetworks : const <NearbyWiFiEntry>[];
+    return Container(
+      decoration: BoxDecoration(
+        color: CyberPalette.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: CyberPalette.outline.withOpacity(0.55)),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() => _showNearby = !_showNearby),
+            child: Padding(
+              padding: const EdgeInsets.all(15),
+              child: Row(
+                children: [
+                  const Icon(Icons.wifi_find_rounded, color: CyberPalette.accent),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Compare nearby Wi-Fi (${_nearbyNetworks.length})',
+                      style: const TextStyle(
+                        color: CyberPalette.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _showNearby ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                    color: CyberPalette.textSecondary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_showNearby)
+            ...visible.take(15).map((ap) {
+              final c = ap.possibleEvilTwin || ap.score < 25
+                  ? CyberPalette.danger
+                  : ap.score >= 85
+                      ? CyberPalette.success
+                      : CyberPalette.amber;
+              return Container(
+                padding: const EdgeInsets.fromLTRB(15, 0, 15, 12),
+                child: Row(
+                  children: [
+                    Icon(
+                      ap.isConnected ? Icons.wifi_rounded : Icons.wifi_outlined,
+                      color: c,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${ap.ssid}${ap.isConnected ? ' (connected)' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: CyberPalette.textPrimary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '${ap.protocol}${ap.possibleEvilTwin ? ' · Evil Twin risk' : ''}',
+                            style: TextStyle(color: c, fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '${ap.level} dBm',
+                      style: const TextStyle(
+                        color: CyberPalette.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
         ],
       ),
     );

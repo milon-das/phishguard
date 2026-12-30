@@ -17,7 +17,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
@@ -87,6 +90,11 @@ class MainActivity : FlutterActivity() {
                 "openPrivacyDashboard" -> openPrivacyDashboard(result)
                 "uninstallApp" -> uninstallApp(call, result)
                 "openWifiSettings" -> openWifiSettings(result)
+                "openNetworkSettings" -> openNetworkSettings(result)
+                "openVpnSettings" -> openVpnSettings(result)
+                "getNetworkSecurityDetails" -> runInBackground(result) {
+                    getNetworkSecurityDetails()
+                }
                 else -> result.notImplemented()
             }
         }
@@ -1229,6 +1237,158 @@ class MainActivity : FlutterActivity() {
                 null
             )
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getNetworkSecurityDetails(): Map<String, Any?> {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+
+        var vpnActive = false
+        var wifiConnected = false
+        var captivePortal = false
+        var validated = false
+        var metered = false
+        var privateDnsActive = false
+        var privateDnsServerName = ""
+        val dnsServers = mutableListOf<String>()
+        var httpProxyHost = ""
+        var httpProxyPort = -1
+        var httpProxyPac = ""
+        var routeGateway = ""
+        var localLinkIp = ""
+        var wifiStandardInt = 0
+        var linkSpeedMbps = -1
+        var freqMhz = 0
+
+        try {
+            val allNetworks = cm.allNetworks
+            for (network in allNetworks) {
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    vpnActive = true
+                }
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    wifiConnected = true
+                    captivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+
+                    val lp = cm.getLinkProperties(network)
+                    if (lp != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            privateDnsActive = lp.isPrivateDnsActive
+                            privateDnsServerName = lp.privateDnsServerName.orEmpty()
+                        }
+                        for (dns in lp.dnsServers) {
+                            dns.hostAddress?.takeIf { it.isNotBlank() }?.let { dnsServers.add(it) }
+                        }
+                        val proxy = lp.httpProxy
+                        if (proxy != null) {
+                            httpProxyHost = proxy.host.orEmpty()
+                            httpProxyPort = proxy.port
+                            val pac = proxy.pacFileUrl
+                            if (pac != null && pac != Uri.EMPTY) {
+                                httpProxyPac = pac.toString()
+                            }
+                        }
+                        for (route in lp.routes) {
+                            val gw = route.gateway
+                            if (gw is java.net.Inet4Address && !gw.isAnyLocalAddress && gw.hostAddress != null) {
+                                routeGateway = gw.hostAddress.orEmpty()
+                                break
+                            }
+                        }
+                        for (addr in lp.linkAddresses) {
+                            val inet = addr.address
+                            if (inet is java.net.Inet4Address && !inet.isLoopbackAddress) {
+                                localLinkIp = inet.hostAddress.orEmpty()
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Leave safe defaults if ConnectivityManager denies inspection.
+        }
+
+        try {
+            val info = wifiManager?.connectionInfo
+            if (info != null) {
+                linkSpeedMbps = info.linkSpeed
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    freqMhz = info.frequency
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    wifiStandardInt = info.wifiStandard
+                }
+            }
+        } catch (_: Throwable) {
+            // Location/Wi-Fi restrictions may hide WifiInfo fields.
+        }
+
+        return mapOf(
+            "vpnActive" to vpnActive,
+            "wifiConnected" to wifiConnected,
+            "captivePortal" to captivePortal,
+            "validated" to validated,
+            "metered" to metered,
+            "privateDnsActive" to privateDnsActive,
+            "privateDnsServerName" to privateDnsServerName,
+            "dnsServers" to dnsServers.distinct(),
+            "httpProxyHost" to httpProxyHost,
+            "httpProxyPort" to httpProxyPort,
+            "httpProxyPac" to httpProxyPac,
+            "routeGateway" to routeGateway,
+            "localLinkIp" to localLinkIp,
+            "wifiStandardInt" to wifiStandardInt,
+            "linkSpeedMbps" to linkSpeedMbps,
+            "frequencyMhz" to freqMhz,
+            "sdkInt" to Build.VERSION.SDK_INT
+        )
+    }
+
+    private fun openNetworkSettings(result: MethodChannel.Result) {
+        val candidates = listOf(
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_WIFI_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (intent.resolveActivity(packageManager) != null) {
+                    startActivity(intent)
+                    result.success(null)
+                    return
+                }
+            } catch (_: Throwable) {
+                continue
+            }
+        }
+        result.error("NETWORK_SETTINGS_FAILED", "Could not open Android network settings.", null)
+    }
+
+    private fun openVpnSettings(result: MethodChannel.Result) {
+        val candidates = listOf(
+            Intent(Settings.ACTION_VPN_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (intent.resolveActivity(packageManager) != null) {
+                    startActivity(intent)
+                    result.success(null)
+                    return
+                }
+            } catch (_: Throwable) {
+                continue
+            }
+        }
+        result.error("VPN_SETTINGS_FAILED", "Could not open Android VPN settings.", null)
     }
 
     private fun openWifiSettings(result: MethodChannel.Result) {

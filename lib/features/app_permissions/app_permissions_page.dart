@@ -232,6 +232,26 @@ class DeviceInspectionService {
   static Future<void> openWifiSettings() {
     return _channel.invokeMethod<void>('openWifiSettings');
   }
+
+  static Future<void> openNetworkSettings() {
+    return _channel.invokeMethod<void>('openNetworkSettings');
+  }
+
+  static Future<void> openVpnSettings() {
+    return _channel.invokeMethod<void>('openVpnSettings');
+  }
+
+  static Future<Map<String, dynamic>> getNetworkSecurityDetails() async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'getNetworkSecurityDetails',
+      );
+      if (raw == null) return const <String, dynamic>{};
+      return raw.map((k, v) => MapEntry('$k', v));
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
 }
 
 enum AppListFilter { needsReview, installed, sideloaded, all, system }
