@@ -96,6 +96,137 @@ async def share_ice_config():
     return build_ice_config()
 
 
+# ---------------------------------------------------------------------------
+# Zero-storage encrypted binary WSS fallback tunnel (for strict symmetric NAT
+# / carrier CGNAT when direct WebRTC STUN hole-punching fails).
+#
+# - Pure RAM passthrough: NEVER buffers to disk, NEVER stores files.
+# - Every 64 KB binary frame is already encrypted end-to-end with
+#   X25519 + HKDF-SHA256 + ChaCha20-Poly1305 on the phones.
+# - Strictly bounded: max 64 rooms, max 80 KB/frame, max 2 peers, 15 min TTL.
+# ---------------------------------------------------------------------------
+
+MAX_STREAM_ROOMS = int(os.getenv("SHARE_MAX_STREAM_ROOMS", "64"))
+MAX_STREAM_FRAME_BYTES = 80 * 1024  # 64 KB chunk + headers + 16B MAC
+STREAM_IDLE_TIMEOUT = 90
+STREAM_TTL_SECONDS = 900
+
+
+@dataclass
+class _StreamRoom:
+    created_at: float = field(default_factory=time.monotonic)
+    sender: Optional[WebSocket] = None
+    receiver: Optional[WebSocket] = None
+    sender_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    receiver_ready: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def is_expired(self, now: float) -> bool:
+        return (now - self.created_at) > STREAM_TTL_SECONDS
+
+    def is_empty(self) -> bool:
+        return self.sender is None and self.receiver is None
+
+
+_stream_rooms: dict[str, _StreamRoom] = {}
+_stream_lock = asyncio.Lock()
+
+
+def _prune_stream_rooms_unlocked(now: float) -> None:
+    expired = [rid for rid, r in _stream_rooms.items() if r.is_expired(now)]
+    for rid in expired:
+        _stream_rooms.pop(rid, None)
+
+
+@router.websocket("/ws/share/{room_id}/stream")
+async def share_encrypted_stream_ws(
+    websocket: WebSocket,
+    room_id: str,
+    role: str = "",
+):
+    if not ROOM_ID_RE.match(room_id) or role not in ("sender", "receiver"):
+        await websocket.close(code=4000, reason="Invalid stream room or role")
+        return
+
+    now = time.monotonic()
+    async with _stream_lock:
+        _prune_stream_rooms_unlocked(now)
+        room = _stream_rooms.get(room_id)
+        if room is None:
+            if len(_stream_rooms) >= MAX_STREAM_ROOMS:
+                await websocket.close(code=4008, reason="Stream relay busy")
+                return
+            room = _StreamRoom(created_at=now)
+            _stream_rooms[room_id] = room
+
+        if role == "sender" and room.sender is not None:
+            await websocket.close(code=4003, reason="Sender slot occupied")
+            return
+        if role == "receiver" and room.receiver is not None:
+            await websocket.close(code=4003, reason="Receiver slot occupied")
+            return
+
+    await websocket.accept()
+
+    async with _stream_lock:
+        room = _stream_rooms.get(room_id)
+        if room is None or room.is_expired(time.monotonic()):
+            await websocket.close(code=4001, reason="Stream room expired")
+            return
+        if role == "sender":
+            room.sender = websocket
+            room.sender_ready.set()
+            peer_ready_event = room.receiver_ready
+        else:
+            room.receiver = websocket
+            room.receiver_ready.set()
+            peer_ready_event = room.sender_ready
+
+    try:
+        # Wait until the other peer connects (max 60s), then send 1-byte ready byte
+        await asyncio.wait_for(peer_ready_event.wait(), timeout=60)
+        # 0x00 control marker = both peers live & paired
+        await websocket.send_bytes(b"\x00")
+
+        while True:
+            if room.is_expired(time.monotonic()):
+                await websocket.close(code=4001, reason="Stream TTL exceeded")
+                break
+            data = await asyncio.wait_for(
+                websocket.receive_bytes(),
+                timeout=STREAM_IDLE_TIMEOUT,
+            )
+            if len(data) > MAX_STREAM_FRAME_BYTES:
+                await websocket.close(code=4009, reason="Frame too large")
+                break
+            target = room.receiver if role == "sender" else room.sender
+            if target is None:
+                break
+            # Pure RAM-to-RAM forwarding of already-encrypted ChaCha20-Poly1305 frames.
+            await target.send_bytes(data)
+    except (WebSocketDisconnect, asyncio.TimeoutError):
+        pass
+    except Exception:
+        pass
+    finally:
+        other: Optional[WebSocket] = None
+        async with _stream_lock:
+            room = _stream_rooms.get(room_id)
+            if room is not None:
+                if role == "sender" and room.sender is websocket:
+                    room.sender = None
+                    other = room.receiver
+                elif role == "receiver" and room.receiver is websocket:
+                    room.receiver = None
+                    other = room.sender
+                if room.is_empty():
+                    _stream_rooms.pop(room_id, None)
+        if other is not None:
+            try:
+                await other.close(code=1000, reason="Peer closed stream")
+            except Exception:
+                pass
+
+
 @router.websocket("/ws/share/{room_id}")
 async def share_signaling_ws(websocket: WebSocket, room_id: str, role: str = ""):
     if not ROOM_ID_RE.match(room_id) or role not in ("sender", "receiver"):
