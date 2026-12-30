@@ -1134,7 +1134,7 @@ class _ScanAttachmentPageState extends State<ScanAttachmentPage>
               ),
               const SizedBox(height: 12),
               const Text(
-                'Layer 1: VirusTotal (hash check → live upload if new)\nLayer 2: EMBER2024 ML (runs automatically on 0 VT detections)',
+                'Layer 1: VirusTotal check (live upload only if you agree)\nLayer 2: EMBER2024 AI runs privately on your phone in ms',
                 style: TextStyle(
                   color: Colors.white70,
                   fontSize: 13.5,
@@ -1916,6 +1916,9 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
     final entropy = (ember['entropy'] as num?)?.toDouble() ?? 0.0;
     final warnings = (ember['parse_warnings_count'] as num?)?.toInt() ?? 0;
     final featureDim = (ember['feature_dim'] as num?)?.toInt() ?? 2568;
+    final execMode = ember['execution_mode']?.toString() ?? 'cloud_render';
+    final isOnDevice = execMode == 'on_device_native';
+    final inferMs = (ember['inference_ms'] as num?)?.toInt();
     final rawSignals = ember['signals'] as List? ?? const [];
 
     final Color accent = verdict == 'Malicious'
@@ -1964,7 +1967,51 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: isOnDevice
+                      ? Colors.greenAccent.withOpacity(0.14)
+                      : Colors.blueAccent.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isOnDevice
+                        ? Colors.greenAccent.withOpacity(0.5)
+                        : Colors.blueAccent.withOpacity(0.5),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      isOnDevice
+                          ? Icons.lock_rounded
+                          : Icons.cloud_done_rounded,
+                      size: 13,
+                      color: isOnDevice ? Colors.greenAccent : Colors.lightBlueAccent,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      isOnDevice
+                          ? 'ON-DEVICE${inferMs != null ? ' • $inferMs ms' : ''} • File never uploaded'
+                          : 'CLOUD • Render PE Engine',
+                      style: TextStyle(
+                        color: isOnDevice ? Colors.greenAccent : Colors.lightBlueAccent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           Text(
             '$fileType • $modelUsed • EMBER v3 ($featureDim dims)',
             style: const TextStyle(color: Colors.white60, fontSize: 12),

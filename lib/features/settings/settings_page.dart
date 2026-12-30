@@ -13,12 +13,82 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _isApiKeyConfigured = false;
   bool _isBackendUrlConfigured = false;
   bool _isPasswordVisible = false;
+  Map<String, bool> _offlineModelStatus = const {};
+  int _offlineModelBytes = 0;
+  bool _downloadingModels = false;
+  double _downloadProgress = 0.0;
+  String _downloadStatus = '';
 
   @override
   void initState() {
     super.initState();
     _loadApiKey();
     _loadBackendUrl();
+    _loadOfflineModelStatus();
+  }
+
+  Future<void> _loadOfflineModelStatus() async {
+    final status = await EmberModelManager.getStatusMap();
+    final bytes = await EmberModelManager.getTotalInstalledBytes();
+    if (!mounted) return;
+    setState(() {
+      _offlineModelStatus = status;
+      _offlineModelBytes = bytes;
+    });
+  }
+
+  Future<void> _downloadOfflineModels() async {
+    if (_downloadingModels) return;
+    setState(() {
+      _downloadingModels = true;
+      _downloadProgress = 0.0;
+      _downloadStatus = 'Starting download...';
+    });
+    try {
+      await EmberModelManager.downloadAll(
+        onProgress: (msg, progress) {
+          if (!mounted) return;
+          setState(() {
+            _downloadStatus = msg;
+            _downloadProgress = progress;
+          });
+        },
+      );
+      await _loadOfflineModelStatus();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Offline AI models downloaded & verified (SHA-256)!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Model download failed: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _downloadingModels = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _removeOfflineModels() async {
+    await EmberModelManager.deleteAll();
+    await _loadOfflineModelStatus();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Offline AI models removed.'),
+        backgroundColor: Colors.orange,
+      ),
+    );
   }
 
   Future<void> _loadApiKey() async {
@@ -470,6 +540,161 @@ class _SettingsPageState extends State<SettingsPage> {
                         ],
                       ),
                     ),
+                    const SizedBox(height: 24),
+
+                    // Offline AI Protection (EMBER2024 On-Device)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: CyberPalette.surface,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: CyberPalette.accent.withOpacity(0.15),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Icon(
+                                  Icons.offline_bolt_rounded,
+                                  color: CyberPalette.accent,
+                                  size: 24,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              const Expanded(
+                                child: Text(
+                                  'Offline AI Models',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          const Text(
+                            'Scan APKs, PDFs, and files privately on your phone in milliseconds — no upload needed. Downloaded once from Hugging Face and verified with SHA-256 (~15 MB total).',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 13,
+                              height: 1.4,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          ...EmberModelManager.offlineSpecs.map((spec) {
+                            final ready = _offlineModelStatus[spec.key] ?? false;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    ready
+                                        ? Icons.check_circle_rounded
+                                        : Icons.radio_button_unchecked,
+                                    color: ready ? Colors.greenAccent : Colors.white38,
+                                    size: 18,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      spec.label,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    '${(spec.sizeBytes / 1e6).toStringAsFixed(1)} MB',
+                                    style: const TextStyle(
+                                      color: Colors.white54,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                          if (_downloadingModels) ...[
+                            const SizedBox(height: 10),
+                            LinearProgressIndicator(
+                              value: _downloadProgress,
+                              backgroundColor: Colors.white12,
+                              color: CyberPalette.accent,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              _downloadStatus,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  onPressed: _downloadingModels
+                                      ? null
+                                      : _downloadOfflineModels,
+                                  icon: const Icon(
+                                    Icons.download_rounded,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    _offlineModelStatus.values.length ==
+                                                EmberModelManager
+                                                    .offlineSpecs.length &&
+                                            _offlineModelStatus.values
+                                                .every((v) => v)
+                                        ? 'Models Ready (${(_offlineModelBytes / 1e6).toStringAsFixed(1)} MB)'
+                                        : 'Download Offline Models',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: CyberPalette.accent,
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 12,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (_offlineModelBytes > 0 && !_downloadingModels) ...[
+                                const SizedBox(width: 10),
+                                IconButton(
+                                  tooltip: 'Remove offline models',
+                                  onPressed: _removeOfflineModels,
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: Colors.redAccent,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+
                     const SizedBox(height: 24),
 
                     // About Cybersecurity Toolkit Section

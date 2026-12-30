@@ -1,0 +1,106 @@
+appId: com.example.flutter_application_2
+name: On-device EMBER2024 C11 offline AI end-to-end
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "Settings and VirusTotal API"
+- scrollUntilVisible:
+    element:
+      text: "Offline AI Models"
+    direction: DOWN
+- scrollUntilVisible:
+    element:
+      text: "(?s).*Download Offline Models.*|.*Models Ready.*"
+    direction: DOWN
+- runFlow:
+    when:
+      visible: "Download Offline Models"
+    commands:
+      - tapOn: "Download Offline Models"
+      - extendedWaitUntil:
+          visible:
+            text: "(?s).*Models Ready.*"
+          timeout: 120000
+- takeScreenshot: 06_offline_models_ready
+- back
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn: "Choose File"
+- extendedWaitUntil:
+    visible: "native_ok.apk"
+    timeout: 8000
+    optional: true
+- runFlow:
+    when:
+      notVisible: "native_ok.apk"
+    commands:
+      - tapOn:
+          text: "Show roots"
+          optional: true
+      - tapOn:
+          text: "Downloads"
+          optional: true
+- extendedWaitUntil:
+    visible: "native_ok.apk"
+    timeout: 15000
+- tapOn: "native_ok.apk"
+- extendedWaitUntil:
+    visible: "EMBER2024 Only"
+    timeout: 25000
+    optional: true
+- runFlow:
+    when:
+      visible: "EMBER2024 Only"
+    commands:
+      - tapOn: "EMBER2024 Only"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Layer 2.*"
+    timeout: 45000
+- assertVisible:
+    text: "(?s).*ON-DEVICE.*File never uploaded.*"
+- assertVisible:
+    text: "(?s).*EMBER2024_APK.model.*"
+- takeScreenshot: 06_on_device_apk_result
+- back
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn: "Choose File"
+- extendedWaitUntil:
+    visible: "native_ok.pdf"
+    timeout: 8000
+    optional: true
+- runFlow:
+    when:
+      notVisible: "native_ok.pdf"
+    commands:
+      - tapOn:
+          text: "Show roots"
+          optional: true
+      - tapOn:
+          text: "Downloads"
+          optional: true
+- extendedWaitUntil:
+    visible: "native_ok.pdf"
+    timeout: 15000
+- tapOn: "native_ok.pdf"
+- extendedWaitUntil:
+    visible: "EMBER2024 Only"
+    timeout: 25000
+    optional: true
+- runFlow:
+    when:
+      visible: "EMBER2024 Only"
+    commands:
+      - tapOn: "EMBER2024 Only"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Layer 2.*"
+    timeout: 45000
+- assertVisible:
+    text: "(?s).*ON-DEVICE.*File never uploaded.*"
+- assertVisible:
+    text: "(?s).*EMBER2024_PDF.model.*"
+- takeScreenshot: 06_on_device_pdf_result

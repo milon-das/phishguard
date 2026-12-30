@@ -1,10 +1,14 @@
 part of cybersecurity_toolkit;
 
-/// Client for the EMBER2024 Layer 2 static malware detection backend.
+/// Hybrid EMBER2024 Layer 2 malware analysis service:
 ///
-/// Calls `POST /check-file` on the Render-hosted FastAPI service, which runs
-/// EMBER Feature Version 3 extraction and routes the sample to the matching
-/// pretrained LightGBM model (Win32, Win64, Dot_Net, PE, APK, ELF, PDF, or all).
+/// 1. **On-Device Native C11 (default for APK, PDF, ELF, and general files)**:
+///    Runs in ~5–30 ms via `libember_engine.so` (`dart:ffi` + background isolate).
+///    100% private (file never leaves the phone), works offline once the ~3.7 MB
+///    model is downloaded & SHA-256 verified from Hugging Face CDN.
+///
+/// 2. **Render Cloud Backend (Windows PE files `.exe`/`.dll`/`.NET`, or fallback)**:
+///    Calls `POST /check-file` where full `pefile` + `signify` PE header analysis runs.
 class EmberFileService {
   static const int maxFileSizeBytes = 32 * 1024 * 1024; // 32 MB
 
@@ -28,17 +32,35 @@ class EmberFileService {
       );
     }
 
+    final uploadName = (fileName != null && fileName.trim().isNotEmpty)
+        ? fileName.trim()
+        : file.path.split(Platform.pathSeparator).last;
+
+    // 1. Try on-device native C11 engine first (non-PE files stay 100% private!)
+    if (EmberNativeEngine.isSupportedPlatform) {
+      try {
+        final localResult = await EmberNativeEngine.scanFileOnDevice(
+          file: file,
+          fileName: uploadName,
+          onProgress: onProgress,
+        );
+        if (localResult != null) {
+          return localResult;
+        }
+      } catch (e) {
+        debugPrint('[EMBER2024] On-device scan unavailable, falling back to cloud: $e');
+        onProgress?.call('Switching to cloud EMBER2024 analysis...');
+      }
+    }
+
+    // 2. Cloud fallback (Windows PE executables or if offline model unavailable)
     final rawBackendUrl = await BackendSettings.getBaseUrl();
     final backendUrl = rawBackendUrl.endsWith('/')
         ? rawBackendUrl.substring(0, rawBackendUrl.length - 1)
         : rawBackendUrl;
 
-    final uploadName = (fileName != null && fileName.trim().isNotEmpty)
-        ? fileName.trim()
-        : file.path.split(Platform.pathSeparator).last;
-
-    onProgress?.call('Running EMBER2024 static analysis...');
-    debugPrint('[EMBER2024] backend=$backendUrl/check-file file=$uploadName size=$size');
+    onProgress?.call('Running cloud EMBER2024 analysis...');
+    debugPrint('[EMBER2024 CLOUD] backend=$backendUrl/check-file file=$uploadName size=$size');
 
     final response = await BackendClient.multipartPostWithRetry(
       url: '$backendUrl/check-file',
@@ -46,12 +68,10 @@ class EmberFileService {
       file: file,
       fileName: uploadName,
       onRetry: (attempt, message) {
-        debugPrint('[EMBER2024] $message');
+        debugPrint('[EMBER2024 CLOUD] $message');
         onProgress?.call(message);
       },
     );
-
-    debugPrint('[EMBER2024] status=${response.statusCode}');
 
     if (response.statusCode != 200) {
       String detail = 'HTTP ${response.statusCode}';
@@ -69,8 +89,8 @@ class EmberFileService {
       throw const FormatException('EMBER2024 backend returned invalid JSON.');
     }
 
-    return decoded.map(
-      (key, value) => MapEntry(key.toString(), value),
-    );
+    final result = decoded.map((key, value) => MapEntry(key.toString(), value));
+    result['execution_mode'] = 'cloud_render';
+    return result;
   }
 }
