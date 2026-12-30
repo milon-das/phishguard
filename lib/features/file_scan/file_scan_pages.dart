@@ -1454,13 +1454,31 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
     final bool isUnknown = isNotFound || totalEngines == 0;
     final bool isSafe = !isUnknown && malicious == 0 && suspicious == 0;
     final String? emberVerdict = emberData?['verdict']?.toString();
+    final bool deceptionDetected = emberData?['deception_detected'] == true;
+    final bool isSupportedFormat = emberData?['is_supported_format'] != false;
 
     String headerTitle;
     String headerSubtitle;
     Color headerColor;
     IconData headerIcon;
 
-    if (isUnknown && emberVerdict != null) {
+    if (deceptionDetected &&
+        (emberVerdict == 'Malicious' || malicious > 0)) {
+      headerTitle = 'Disguised Threat Detected';
+      headerSubtitle = 'Spoofed extension/type & flagged as dangerous';
+      headerColor = Colors.red;
+      headerIcon = Icons.dangerous;
+    } else if (deceptionDetected) {
+      headerTitle = 'Disguised File Warning';
+      headerSubtitle = 'Deceptive filename or mismatched file type detected';
+      headerColor = Colors.deepOrange;
+      headerIcon = Icons.warning_amber_rounded;
+    } else if (isUnknown && emberVerdict == 'Unsupported') {
+      headerTitle = 'Unsupported Format';
+      headerSubtitle = 'Not trained for this file type (check VirusTotal)';
+      headerColor = Colors.blueGrey;
+      headerIcon = Icons.info_outline_rounded;
+    } else if (isUnknown && emberVerdict != null) {
       if (emberVerdict == 'Malicious') {
         headerTitle = 'Threats Detected';
         headerSubtitle = 'Flagged by EMBER2024 Layer 2 static analysis';
@@ -1497,6 +1515,11 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
       headerSubtitle = 'VirusTotal (0 flags) & EMBER2024 found no threats';
       headerColor = Colors.green;
       headerIcon = Icons.verified_user;
+    } else if (isSafe && emberVerdict == 'Unsupported') {
+      headerTitle = 'No Threats Flagged';
+      headerSubtitle = '0 VT flags (AI model not calibrated for this format)';
+      headerColor = Colors.green;
+      headerIcon = Icons.check_circle;
     } else if (isSafe) {
       headerTitle = 'No Threats Flagged';
       headerSubtitle = 'No participating vendor flagged this item';
@@ -1807,20 +1830,24 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            isSafe && emberVerdict == 'Malicious'
-                                ? 'Warning! VirusTotal reported 0 detections, but EMBER2024 Layer 2 flagged this file as potentially malicious (possible evasive/zero-day threat). Do not open or install it unless verified from a trusted source.'
-                                : (isSafe && emberVerdict == 'Suspicious'
-                                    ? 'Caution: VirusTotal reported 0 detections, but EMBER2024 Layer 2 detected suspicious static characteristics. Proceed carefully and verify the source.'
-                                    : (isUnknown && emberData != null
-                                        ? (emberData['details']?.toString() ??
-                                            'EMBER2024 Layer 2 static analysis completed. VirusTotal had no prior record for this file.')
-                                        : (isUnknown
-                                            ? 'VirusTotal has never analyzed this file or hash before, or it has no usable previous result. This is an unknown result, not a safe result. Only use the file when you trust its source.'
-                                            : (isSafe && emberVerdict == 'Safe'
-                                                ? 'Neither VirusTotal nor EMBER2024 Layer 2 detected malicious indicators. This is a strong safety signal, though no automated check can guarantee 100% safety.'
-                                                : (isSafe
-                                                    ? 'No participating security vendor flagged this analyzed item at the time of this lookup. This is a useful signal, but it is not a guarantee that the file is completely safe.'
-                                                    : 'Warning! This file has been flagged as malicious or suspicious. Do not open or execute it unless you are handling it inside an isolated analysis environment.'))))),
+                            deceptionDetected
+                                ? 'Warning! This file appears disguised (double extension, hidden RTLO characters, or content that does not match its extension). Do not open or install it unless you personally verified the source.'
+                                : (!isSupportedFormat && isUnknown
+                                    ? 'Our offline AI models are trained specifically for Android APKs, PDFs, Windows programs (.exe/.dll), and Linux binaries (.elf). Because this file has an unsupported format, the raw heuristic score is experimental and NOT a confirmed malware alert.'
+                                    : (isSafe && emberVerdict == 'Malicious'
+                                        ? 'Warning! VirusTotal reported 0 detections, but EMBER2024 Layer 2 flagged this file as potentially malicious (possible evasive/zero-day threat). Do not open or install it unless verified from a trusted source.'
+                                        : (isSafe && emberVerdict == 'Suspicious'
+                                            ? 'Caution: VirusTotal reported 0 detections, but EMBER2024 Layer 2 detected suspicious static characteristics. Proceed carefully and verify the source.'
+                                            : (isUnknown && emberData != null
+                                                ? (emberData['details']?.toString() ??
+                                                    'EMBER2024 Layer 2 static analysis completed. VirusTotal had no prior record for this file.')
+                                                : (isUnknown
+                                                    ? 'VirusTotal has never analyzed this file or hash before, or it has no usable previous result. This is an unknown result, not a safe result. Only use the file when you trust its source.'
+                                                    : (isSafe && emberVerdict == 'Safe'
+                                                        ? 'Neither VirusTotal nor EMBER2024 Layer 2 detected malicious indicators. This is a strong safety signal, though no automated check can guarantee 100% safety.'
+                                                        : (isSafe
+                                                            ? 'No participating security vendor flagged this analyzed item at the time of this lookup. This is a useful signal, but it is not a guarantee that the file is completely safe.'
+                                                            : 'Warning! This file has been flagged as malicious or suspicious. Do not open or execute it unless you are handling it inside an isolated analysis environment.'))))))),
                             style: TextStyle(
                               color: headerColor,
                               fontSize: 14,
@@ -1920,10 +1947,19 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
     final isOnDevice = execMode == 'on_device_native';
     final inferMs = (ember['inference_ms'] as num?)?.toInt();
     final rawSignals = ember['signals'] as List? ?? const [];
+    final bool isSupportedFormat = ember['is_supported_format'] != false;
+    final bool deceptionDetected = ember['deception_detected'] == true;
 
-    final Color accent = verdict == 'Malicious'
-        ? Colors.red
-        : (verdict == 'Suspicious' ? Colors.orange : Colors.tealAccent);
+    final Color accent = deceptionDetected
+        ? Colors.deepOrange
+        : (verdict == 'Unsupported'
+            ? Colors.blueGrey
+            : (verdict == 'Malicious'
+                ? Colors.red
+                : (verdict == 'Suspicious' ? Colors.orange : Colors.tealAccent)));
+    final String badgeText = verdict == 'Unsupported'
+        ? 'EXPERIMENTAL'
+        : verdict.toUpperCase();
 
     return Container(
       width: double.infinity,
@@ -1957,7 +1993,7 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
-                  verdict.toUpperCase(),
+                  badgeText,
                   style: TextStyle(
                     color: accent,
                     fontSize: 11,
@@ -1972,6 +2008,56 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
             spacing: 8,
             runSpacing: 6,
             children: [
+              if (deceptionDetected)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.red.withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.redAccent.withOpacity(0.6)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.warning_amber_rounded,
+                          size: 13, color: Colors.redAccent),
+                      SizedBox(width: 4),
+                      Text(
+                        'DISGUISED EXTENSION / TYPE',
+                        style: TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (!isSupportedFormat)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.blueGrey.withOpacity(0.24),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.blueGrey.withOpacity(0.6)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.info_outline_rounded,
+                          size: 13, color: Colors.white70),
+                      SizedBox(width: 4),
+                      Text(
+                        'UNSUPPORTED FORMAT',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
@@ -2020,9 +2106,11 @@ class _ScanResultsPageState extends State<ScanResultsPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
-                'Malicious Probability',
-                style: TextStyle(color: Colors.white70, fontSize: 13),
+              Text(
+                isSupportedFormat
+                    ? 'Malicious Probability'
+                    : 'Raw Heuristic Score (not calibrated)',
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
               ),
               Text(
                 '${(malProb * 100).toStringAsFixed(2)}%',

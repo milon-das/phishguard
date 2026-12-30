@@ -45,7 +45,7 @@ class EmberFileService {
           onProgress: onProgress,
         );
         if (localResult != null) {
-          return localResult;
+          return _attachDeceptionCheck(localResult, uploadName);
         }
       } catch (e) {
         debugPrint('[EMBER2024] On-device scan unavailable, falling back to cloud: $e');
@@ -91,6 +91,48 @@ class EmberFileService {
 
     final result = decoded.map((key, value) => MapEntry(key.toString(), value));
     result['execution_mode'] = 'cloud_render';
+    return _attachDeceptionCheck(result, uploadName);
+  }
+
+  static Map<String, dynamic> _attachDeceptionCheck(
+    Map<String, dynamic> result,
+    String fileName,
+  ) {
+    final realType = result['file_type']?.toString() ?? 'Unknown';
+    final isSupported = result['is_supported_format'] is bool
+        ? result['is_supported_format'] as bool
+        : (realType != 'Unknown');
+    result['is_supported_format'] = isSupported;
+
+    final deception = EmberNativeEngine.inspectFileDeception(
+      fileName: fileName,
+      realFileType: realType,
+    );
+    result.addAll(deception);
+
+    final warnings = (deception['deception_warnings'] as List?) ?? const [];
+    if (warnings.isNotEmpty) {
+      final signals = List<dynamic>.from((result['signals'] as List?) ?? const []);
+      for (final w in warnings.reversed) {
+        signals.insert(0, w);
+      }
+      result['signals'] = signals;
+
+      // Never allow a spoofed/double-extension file to stay marked "Safe" or "Unsupported"!
+      final currentVerdict = result['verdict']?.toString() ?? 'Unknown';
+      if (currentVerdict == 'Safe' || currentVerdict == 'Unsupported') {
+        result['verdict'] = 'Suspicious';
+        result['details'] =
+            'Warning: this file uses a deceptive filename or disguised extension. '
+            'Verify it carefully before opening.';
+      }
+    } else if (!isSupported && result['verdict'] != 'Unsupported') {
+      final malProb = (result['malicious_probability'] as num?)?.toDouble() ?? 0.0;
+      result['verdict'] = 'Unsupported';
+      result['details'] =
+          'This file type is not one of EMBER2024\'s trained formats (APK, PDF, Windows PE, ELF). '
+          'The raw heuristic score (${(malProb * 100).toStringAsFixed(1)}%) is experimental and may produce false positives on harmless data/media/text files.';
+    }
     return result;
   }
 }

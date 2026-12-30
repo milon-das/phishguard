@@ -1,0 +1,93 @@
+appId: com.example.flutter_application_2
+name: Unsupported format honesty + double-extension + magic-byte spoofing guards
+---
+# Case 1: Harmless raw .bin (previously false-positive 83.28% Malicious!)
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "1.57 MB"
+    timeout: 15000
+- tapOn: "1.57 MB"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Unsupported Format.*|.*EMBER2024 Only.*|.*Upload to VT.*"
+    timeout: 25000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible: "Unsupported Format"
+    timeout: 25000
+- assertNotVisible: "Threats Detected"
+- scrollUntilVisible:
+    element: "UNSUPPORTED FORMAT"
+    direction: DOWN
+    timeout: 10000
+- takeScreenshot: 10_case1_bin_unsupported_honest
+
+# Case 2: Double-extension disguised APK (invoice.pdf.apk)
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "276 B"
+    timeout: 15000
+- tapOn: "276 B"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Only.*|.*Disguised.*"
+    timeout: 25000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Disguised.*"
+    timeout: 25000
+- scrollUntilVisible:
+    element: "DISGUISED EXTENSION / TYPE"
+    direction: DOWN
+    timeout: 10000
+- assertVisible:
+    text: "(?s).*Disguised Double Extension.*"
+- takeScreenshot: 10_case2_double_ext_apk
+
+# Case 3: Magic-byte spoofed PDF disguised as .jpg (vacation_photo.jpg)
+- launchApp:
+    clearState: false
+    stopApp: true
+- tapOn:
+    text: "(?s).*File Scan.*"
+- tapOn:
+    text: "(?s).*Select File.*|.*Choose File.*|.*Scan File.*"
+- extendedWaitUntil:
+    visible: "169 B"
+    timeout: 15000
+- tapOn: "169 B"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*EMBER2024 Only.*|.*Disguised.*"
+    timeout: 25000
+- tapOn:
+    text: "EMBER2024 Only"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Disguised.*"
+    timeout: 25000
+- scrollUntilVisible:
+    element: "DISGUISED EXTENSION / TYPE"
+    direction: DOWN
+    timeout: 10000
+- assertVisible:
+    text: "(?s).*Spoofed File Type.*"
+- takeScreenshot: 10_case3_spoofed_jpg_pdf

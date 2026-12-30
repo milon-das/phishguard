@@ -95,9 +95,16 @@ Map<String, dynamic> _runNativeEmberInIsolate(Map<String, String> args) {
 
     final malProb = res.maliciousProb.clamp(0.0, 1.0);
     final benProb = 1.0 - malProb;
+    final bool isSupportedFormat =
+        fileType == 'APK' || fileType == 'PDF' || fileType == 'ELF';
     final String verdict;
     final String details;
-    if (malProb >= 0.70) {
+    if (!isSupportedFormat) {
+      verdict = 'Unsupported';
+      details =
+          'This file type is not one of EMBER2024\'s trained formats (APK, PDF, Windows PE, ELF). '
+          'The raw heuristic score (${(malProb * 100).toStringAsFixed(1)}%) is experimental and may produce false positives on harmless data/media/text files.';
+    } else if (malProb >= 0.70) {
       verdict = 'Malicious';
       details =
           'Do not open or install this file. Our offline AI check found strong patterns commonly seen in harmful files (${(malProb * 100).toStringAsFixed(1)}% risk).';
@@ -112,14 +119,22 @@ Map<String, dynamic> _runNativeEmberInIsolate(Map<String, String> args) {
     }
 
     final signals = <Map<String, dynamic>>[
-      {
-        'name': 'Offline AI Check',
-        'severity': verdict == 'Malicious'
-            ? 'critical'
-            : (verdict == 'Suspicious' ? 'high' : 'info'),
-        'detail':
-            'Scanned privately on your phone with $fileType model in ${res.parseTimeMs} ms (${(malProb * 100).toStringAsFixed(1)}% risk).',
-      },
+      if (!isSupportedFormat)
+        {
+          'name': 'Unsupported Format (Experimental)',
+          'severity': 'info',
+          'detail':
+              'Trained for APKs, PDFs, Windows programs (.exe/.dll), and Linux binaries (.elf). Raw heuristic score: ${(malProb * 100).toStringAsFixed(1)}% (not a confirmed verdict).',
+        }
+      else
+        {
+          'name': 'Offline AI Check',
+          'severity': verdict == 'Malicious'
+              ? 'critical'
+              : (verdict == 'Suspicious' ? 'high' : 'info'),
+          'detail':
+              'Scanned privately on your phone with $fileType model in ${res.parseTimeMs} ms (${(malProb * 100).toStringAsFixed(1)}% risk).',
+        },
     ];
 
     if (res.entropy >= 7.2) {
@@ -161,6 +176,7 @@ Map<String, dynamic> _runNativeEmberInIsolate(Map<String, String> args) {
       'entropy': double.parse(res.entropy.toStringAsFixed(4)),
       'parse_warnings_count': 0,
       'verdict': verdict,
+      'is_supported_format': isSupportedFormat,
       'confidence': double.parse(
           (malProb >= 0.40 ? malProb : benProb).toStringAsFixed(6)),
       'malicious_probability': double.parse(malProb.toStringAsFixed(6)),
@@ -191,6 +207,144 @@ class EmberNativeEngine {
   const EmberNativeEngine._();
 
   static bool get isSupportedPlatform => Platform.isAndroid;
+
+  static const Set<String> _dangerousExtensions = {
+    'exe',
+    'dll',
+    'sys',
+    'apk',
+    'xapk',
+    'apks',
+    'elf',
+    'so',
+    'bat',
+    'cmd',
+    'ps1',
+    'vbs',
+    'vbe',
+    'js',
+    'jse',
+    'wsf',
+    'scr',
+    'msi',
+    'msp',
+    'jar',
+    'com',
+    'pif',
+    'hta',
+    'sh',
+    'reg',
+    'cpl',
+    'lnk',
+  };
+
+  static const Set<String> _benignDecoyExtensions = {
+    'pdf',
+    'doc',
+    'docx',
+    'xls',
+    'xlsx',
+    'ppt',
+    'pptx',
+    'txt',
+    'rtf',
+    'csv',
+    'jpg',
+    'jpeg',
+    'png',
+    'gif',
+    'webp',
+    'bmp',
+    'heic',
+    'mp3',
+    'wav',
+    'm4a',
+    'mp4',
+    'mkv',
+    'avi',
+    'mov',
+    'zip',
+    'rar',
+    '7z',
+  };
+
+  static const Map<String, Set<String>> _expectedExtensionsForType = {
+    'PE': {'exe', 'dll', 'sys', 'scr', 'cpl', 'ocx', 'efi', 'com'},
+    'Win32': {'exe', 'dll', 'sys', 'scr', 'cpl', 'ocx', 'com'},
+    'Win64': {'exe', 'dll', 'sys', 'scr', 'cpl', 'ocx', 'efi'},
+    'Dot_Net': {'exe', 'dll'},
+    'APK': {'apk', 'xapk', 'apks', 'apkm', 'aab', 'zip'},
+    'ELF': {'elf', 'so', 'bin', 'o', 'out', 'run', 'sh', ''},
+    'PDF': {'pdf'},
+  };
+
+  /// Detect classic file-name deception tricks:
+  /// 1. Double extensions (e.g., `invoice.pdf.exe`, `photo.jpg.apk`)
+  /// 2. Right-to-Left Override Unicode spoofing (`\u202E`)
+  /// 3. Magic-byte vs extension mismatch (e.g., real APK/EXE/ELF renamed to `.jpg`/`.pdf`)
+  static Map<String, dynamic> inspectFileDeception({
+    required String fileName,
+    required String realFileType,
+  }) {
+    final clean = fileName.trim();
+    final warnings = <Map<String, String>>[];
+
+    // 1. RTLO / bidirectional Unicode spoof
+    final bool rtloDetected = RegExp(r'[\u202A-\u202E\u2066-\u2069]')
+        .hasMatch(clean);
+    if (rtloDetected) {
+      warnings.add({
+        'name': 'Hidden Text-Direction Trick (RTLO)',
+        'severity': 'critical',
+        'detail':
+            'This filename contains hidden Unicode characters used to reverse text and disguise dangerous file extensions.',
+      });
+    }
+
+    // 2. Double extension check
+    final stripped = clean.startsWith('.') ? clean.substring(1) : clean;
+    final parts = stripped.toLowerCase().split('.');
+    final String finalExt = parts.length >= 2 ? parts.last.trim() : '';
+    final String prevExt =
+        parts.length >= 3 ? parts[parts.length - 2].trim() : '';
+
+    final bool doubleExtension = parts.length >= 3 &&
+        _dangerousExtensions.contains(finalExt) &&
+        _benignDecoyExtensions.contains(prevExt);
+    if (doubleExtension) {
+      warnings.add({
+        'name': 'Disguised Double Extension (.$prevExt.$finalExt)',
+        'severity': 'critical',
+        'detail':
+            'This file pretends to be a .$prevExt file, but its real extension is .$finalExt (an executable/script/app).',
+      });
+    }
+
+    // 3. Magic-byte vs extension mismatch
+    final expected = _expectedExtensionsForType[realFileType];
+    final bool extensionSpoofed = expected != null &&
+        finalExt.isNotEmpty &&
+        !expected.contains(finalExt) &&
+        _benignDecoyExtensions.contains(finalExt);
+    if (extensionSpoofed) {
+      warnings.add({
+        'name': 'Spoofed File Type (.$finalExt is actually $realFileType)',
+        'severity': 'critical',
+        'detail':
+            'The filename claims this is a .$finalExt file, but its real internal content header is $realFileType. Do not trust the filename.',
+      });
+    }
+
+    return {
+      'double_extension_detected': doubleExtension,
+      'extension_spoofed': extensionSpoofed,
+      'rtlo_detected': rtloDetected,
+      'deception_detected': doubleExtension || extensionSpoofed || rtloDetected,
+      'real_file_type': realFileType,
+      'filename_extension': finalExt,
+      'deception_warnings': warnings,
+    };
+  }
 
   /// Detect whether a file is PE (Windows), ELF, PDF, APK, or Unknown by
   /// reading only the first few bytes (and checking ZIP entries for APKs).

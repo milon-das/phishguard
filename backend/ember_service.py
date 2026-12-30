@@ -330,13 +330,31 @@ class Ember2024Service:
         prediction = booster.predict(feature_vector.reshape(1, -1))
         malicious_prob = float(np.clip(prediction[0], 0.0, 1.0))
         benign_prob = 1.0 - malicious_prob
-        verdict, confidence, details = classify_probability(malicious_prob)
+        is_supported_format = file_type != "Unknown"
+        if is_supported_format:
+            verdict, confidence, details = classify_probability(malicious_prob)
+        else:
+            verdict = "Unsupported"
+            confidence = 0.0
+            details = (
+                "File format is outside EMBER2024's trained categories (APK, PDF, PE, ELF). "
+                f"Raw heuristic score ({malicious_prob:.1%}) is experimental."
+            )
 
         general = raw_features.get("general", {}) or {}
         entropy = round(float(general.get("entropy", 0.0) or 0.0), 4)
         is_pe = bool(general.get("is_pe", 0))
         warnings_count = len(raw_features.get("pefilewarnings", []) or [])
         signals = _build_signals(raw_features, model_key, malicious_prob)
+        if not is_supported_format:
+            signals.insert(0, {
+                "name": "Unsupported Format (Experimental)",
+                "severity": "info",
+                "detail": (
+                    "Trained for APKs, PDFs, Windows PE (.exe/.dll), and ELF binaries. "
+                    f"Raw heuristic score: {malicious_prob:.1%}."
+                ),
+            })
 
         return {
             "filename": filename or "unknown",
