@@ -252,6 +252,30 @@ class DeviceInspectionService {
       return const <String, dynamic>{};
     }
   }
+
+  static Future<Map<String, dynamic>> getDeviceSecurityCheckup() async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'getDeviceSecurityCheckup',
+      );
+      if (raw == null) return const <String, dynamic>{};
+      return raw.map((k, v) => MapEntry('$k', v));
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
+
+  static Future<void> openSecuritySettings() =>
+      _channel.invokeMethod<void>('openSecuritySettings');
+
+  static Future<void> openDeveloperSettings() =>
+      _channel.invokeMethod<void>('openDeveloperSettings');
+
+  static Future<void> openNfcSettings() =>
+      _channel.invokeMethod<void>('openNfcSettings');
+
+  static Future<void> openPlayProtectSettings() =>
+      _channel.invokeMethod<void>('openPlayProtectSettings');
 }
 
 enum AppListFilter { needsReview, installed, sideloaded, all, system }

@@ -1,7 +1,10 @@
 package com.example.flutter_application_2
 
 import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
+import android.nfc.NfcAdapter
+import android.os.Bundle
 import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.Manifest
@@ -43,6 +46,34 @@ class MainActivity : FlutterActivity() {
     private val channelName = "cybersecurity_toolkit/device_inspection"
     private val mediaChannelName = "cybersecurity_toolkit/media_store"
     private val screenSecurityChannelName = "cybersecurity_toolkit/screen_security"
+    private val sharedIntakeChannelName = "cybersecurity_toolkit/shared_intake"
+    private var sharedIntakeChannel: MethodChannel? = null
+    private var pendingSharedText: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        captureSharedIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureSharedIntent(intent)
+        val text = pendingSharedText
+        if (!text.isNullOrBlank()) {
+            sharedIntakeChannel?.invokeMethod("onSharedText", text)
+        }
+    }
+
+    private fun captureSharedIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!text.isNullOrEmpty()) {
+                pendingSharedText = text
+            }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -92,8 +123,24 @@ class MainActivity : FlutterActivity() {
                 "openWifiSettings" -> openWifiSettings(result)
                 "openNetworkSettings" -> openNetworkSettings(result)
                 "openVpnSettings" -> openVpnSettings(result)
+                "openSecuritySettings" -> openActionSettings(
+                    listOf(Settings.ACTION_SECURITY_SETTINGS, Settings.ACTION_SETTINGS),
+                    result
+                )
+                "openDeveloperSettings" -> openActionSettings(
+                    listOf(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, Settings.ACTION_SETTINGS),
+                    result
+                )
+                "openNfcSettings" -> openActionSettings(
+                    listOf(Settings.ACTION_NFC_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS),
+                    result
+                )
+                "openPlayProtectSettings" -> openPlayProtectSettings(result)
                 "getNetworkSecurityDetails" -> runInBackground(result) {
                     getNetworkSecurityDetails()
+                }
+                "getDeviceSecurityCheckup" -> runInBackground(result) {
+                    getDeviceSecurityCheckup()
                 }
                 else -> result.notImplemented()
             }
@@ -128,6 +175,22 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 else -> result.notImplemented()
+            }
+        }
+
+        sharedIntakeChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            sharedIntakeChannelName
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "consumeSharedText" -> {
+                        val value = pendingSharedText
+                        pendingSharedText = null
+                        result.success(value)
+                    }
+                    else -> result.notImplemented()
+                }
             }
         }
     }
@@ -1389,6 +1452,124 @@ class MainActivity : FlutterActivity() {
             }
         }
         result.error("VPN_SETTINGS_FAILED", "Could not open Android VPN settings.", null)
+    }
+
+    private fun getDeviceSecurityCheckup(): Map<String, Any?> {
+        val securityPatch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Build.VERSION.SECURITY_PATCH.orEmpty()
+        } else {
+            ""
+        }
+        val screenLockEnabled = try {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            km.isDeviceSecure
+        } catch (_: Throwable) {
+            false
+        }
+        val developerOptionsEnabled = try {
+            Settings.Global.getInt(
+                contentResolver,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                0
+            ) == 1
+        } catch (_: Throwable) {
+            false
+        }
+        val usbDebuggingEnabled = try {
+            Settings.Global.getInt(
+                contentResolver,
+                Settings.Global.ADB_ENABLED,
+                0
+            ) == 1
+        } catch (_: Throwable) {
+            false
+        }
+        var nfcSupported = false
+        var nfcEnabled = false
+        try {
+            val nfc = NfcAdapter.getDefaultAdapter(this)
+            if (nfc != null) {
+                nfcSupported = true
+                nfcEnabled = nfc.isEnabled
+            }
+        } catch (_: Throwable) {
+            // NFC unavailable or denied.
+        }
+        val testKeysBuild = Build.TAGS?.contains("test-keys") == true
+        val suPaths = listOf(
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/sbin/su",
+            "/system/app/Superuser.apk",
+            "/data/local/xbin/su",
+            "/data/local/bin/su"
+        )
+        val suBinaryPresent = suPaths.any { path ->
+            try {
+                File(path).exists()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        val privacyStatus = getDevicePrivacyStatus()
+        val netSecurity = getNetworkSecurityDetails()
+
+        return mapOf(
+            "securityPatch" to securityPatch,
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "release" to (Build.VERSION.RELEASE ?: ""),
+            "manufacturer" to (Build.MANUFACTURER ?: ""),
+            "model" to (Build.MODEL ?: ""),
+            "screenLockEnabled" to screenLockEnabled,
+            "developerOptionsEnabled" to developerOptionsEnabled,
+            "usbDebuggingEnabled" to usbDebuggingEnabled,
+            "nfcSupported" to nfcSupported,
+            "nfcEnabled" to nfcEnabled,
+            "testKeysBuild" to testKeysBuild,
+            "suBinaryPresent" to suBinaryPresent,
+            "advancedProtectionSupported" to (privacyStatus["advancedProtectionSupported"] == true),
+            "advancedProtectionEnabled" to privacyStatus["advancedProtectionEnabled"],
+            "vpnActive" to (netSecurity["vpnActive"] == true),
+            "privateDnsActive" to (netSecurity["privateDnsActive"] == true),
+            "privateDnsServerName" to (netSecurity["privateDnsServerName"] ?: "")
+        )
+    }
+
+    private fun openActionSettings(actions: List<String>, result: MethodChannel.Result) {
+        for (action in actions) {
+            try {
+                val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (intent.resolveActivity(packageManager) != null) {
+                    startActivity(intent)
+                    result.success(null)
+                    return
+                }
+            } catch (_: Throwable) {
+                continue
+            }
+        }
+        result.error("SETTINGS_UNAVAILABLE", "Could not open the requested Android settings screen.", null)
+    }
+
+    private fun openPlayProtectSettings(result: MethodChannel.Result) {
+        try {
+            val intent = Intent().apply {
+                component = ComponentName(
+                    "com.google.android.gms",
+                    "com.google.android.gms.security.verifyapps.VerifyAppsActivity"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(packageManager) != null) {
+                startActivity(intent)
+                result.success(null)
+                return
+            }
+        } catch (_: Throwable) {
+            // Fall through to Security Settings.
+        }
+        openActionSettings(listOf(Settings.ACTION_SECURITY_SETTINGS, Settings.ACTION_SETTINGS), result)
     }
 
     private fun openWifiSettings(result: MethodChannel.Result) {

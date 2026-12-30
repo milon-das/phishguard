@@ -11,6 +11,7 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
   List<HistoryItem> _history = const [];
   bool _loadingDashboard = true;
   bool _hasVirusTotalApiKey = false;
+  DeviceCheckupReport? _checkupSnapshot;
 
   @override
   void initState() {
@@ -21,6 +22,7 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
   Future<void> _loadDashboard() async {
     List<HistoryItem> history = const [];
     String? apiKey;
+    DeviceCheckupReport? checkup;
 
     try {
       history = await HistoryManager.loadHistory();
@@ -34,10 +36,22 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
       apiKey = null;
     }
 
+    if (Platform.isAndroid) {
+      try {
+        final native = await DeviceInspectionService.getDeviceSecurityCheckup();
+        if (native.isNotEmpty) {
+          checkup = DeviceCheckupHelpers.evaluate(nativeCheckup: native);
+        }
+      } catch (_) {
+        checkup = null;
+      }
+    }
+
     if (!mounted) return;
     setState(() {
       _history = history;
       _hasVirusTotalApiKey = apiKey != null && apiKey.trim().isNotEmpty;
+      _checkupSnapshot = checkup;
       _loadingDashboard = false;
     });
   }
@@ -127,54 +141,9 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
     final horizontalPadding = width >= 700 ? 40.0 : 18.0;
     final recent = _history.take(3).toList();
 
-    final tools = <_ToolDockItem>[
-      _ToolDockItem(
-        icon: Icons.travel_explore_rounded,
-        label: 'URL Check',
-        color: CyberPalette.accent,
-        onTap: () => _openPage(const CheckURLPage()),
-      ),
-      _ToolDockItem(
-        icon: Icons.file_present_rounded,
-        label: 'File Scan',
-        color: CyberPalette.purple,
-        onTap: () => _openPage(const ScanAttachmentPage()),
-      ),
-      _ToolDockItem(
-        icon: Icons.swap_horiz_rounded,
-        label: 'File Share',
-        color: CyberPalette.success,
-        onTap: () => _openPage(const OfflineFileSharePage()),
-      ),
-      _ToolDockItem(
-        icon: Icons.qr_code_scanner_rounded,
-        label: 'QR Scan',
-        color: CyberPalette.cyan,
-        onTap: () => _openPage(const ScanQRPage()),
-      ),
-      _ToolDockItem(
-        icon: Icons.manage_search_rounded,
-        label: 'Data Breach',
-        color: CyberPalette.danger,
-        onTap: () => _openPage(const DataBreachPage()),
-      ),
-      _ToolDockItem(
-        icon: Icons.wifi_lock_rounded,
-        label: 'WiFi Security',
-        color: CyberPalette.amber,
-        onTap: () => _openPage(const WiFiSecurityPage()),
-      ),
-      _ToolDockItem(
-        icon: Icons.admin_panel_settings_outlined,
-        label: 'App Permissions',
-        color: CyberPalette.success,
-        onTap: () => _openPage(const AppPermissionsPage()),
-      ),
-    ];
-
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 70,
+        toolbarHeight: 68,
         titleSpacing: horizontalPadding,
         title: const Row(
           children: [
@@ -201,14 +170,13 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
             icon: const Icon(Icons.history_rounded),
           ),
           IconButton(
-            tooltip: 'Settings and VirusTotal API',
+            tooltip: 'Settings and API keys',
             onPressed: () => _openPage(const SettingsPage()),
             icon: const Icon(Icons.settings_outlined),
           ),
           const SizedBox(width: 6),
         ],
       ),
-      bottomNavigationBar: _SecurityToolDock(items: tools),
       body: Container(
         decoration: const BoxDecoration(
           gradient: LinearGradient(
@@ -219,7 +187,6 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
         ),
         child: SafeArea(
           top: false,
-          bottom: false,
           child: RefreshIndicator(
             color: CyberPalette.accent,
             onRefresh: _loadDashboard,
@@ -227,30 +194,277 @@ class _CybersecurityToolkitHomePageState extends State<CybersecurityToolkitHomeP
               physics: const AlwaysScrollableScrollPhysics(),
               padding: EdgeInsets.fromLTRB(
                 horizontalPadding,
-                18,
+                14,
                 horizontalPadding,
                 28,
               ),
               children: [
-                _buildSecurityOverview(),
-                const SizedBox(height: 16),
-                _buildMetrics(),
-                const SizedBox(height: 18),
-                _buildRecommendedAction(),
-                const SizedBox(height: 24),
-                _buildRecentActivity(recent),
-                const SizedBox(height: 22),
+                _buildPhoneCheckupHero(),
+                const SizedBox(height: 20),
                 const _HomeSectionTitle(
-                  title: 'Simple safety reminders',
-                  subtitle: 'Small habits that help prevent common attacks',
+                  title: 'Check something',
+                  subtitle: 'Scan links, files, messages, or QR codes before opening',
                 ),
                 const SizedBox(height: 10),
-                const _SafetyReminderCard(),
-                const SizedBox(height: 18),
+                _buildHubGrid([
+                  _HubTileData(
+                    icon: Icons.travel_explore_rounded,
+                    title: 'URL Check',
+                    subtitle: 'Check links',
+                    color: CyberPalette.accent,
+                    onTap: () => _openPage(const CheckURLPage()),
+                  ),
+                  _HubTileData(
+                    icon: Icons.file_present_rounded,
+                    title: 'File Scan',
+                    subtitle: 'APKs & PDFs',
+                    color: CyberPalette.purple,
+                    onTap: () => _openPage(const ScanAttachmentPage()),
+                  ),
+                  _HubTileData(
+                    icon: Icons.mark_chat_read_outlined,
+                    title: 'Scam Message',
+                    subtitle: 'SMS & ClickFix',
+                    color: CyberPalette.amber,
+                    onTap: () => _openPage(const ScamAnalyzerPage()),
+                  ),
+                  _HubTileData(
+                    icon: Icons.qr_code_scanner_rounded,
+                    title: 'QR Shield',
+                    subtitle: 'Scan QR safely',
+                    color: CyberPalette.cyan,
+                    onTap: () => _openPage(const ScanQRPage()),
+                  ),
+                ]),
+                const SizedBox(height: 20),
+                const _HomeSectionTitle(
+                  title: 'Protect your device',
+                  subtitle: 'Privacy, breaches, apps, Wi-Fi, and account setup',
+                ),
+                const SizedBox(height: 10),
+                _buildHubGrid([
+                  _HubTileData(
+                    icon: Icons.manage_search_rounded,
+                    title: 'Data Breach',
+                    subtitle: 'Email, phone, pwd',
+                    color: CyberPalette.danger,
+                    onTap: () => _openPage(const DataBreachPage()),
+                  ),
+                  _HubTileData(
+                    icon: Icons.admin_panel_settings_outlined,
+                    title: 'App Permissions',
+                    subtitle: 'Who sees what',
+                    color: CyberPalette.success,
+                    onTap: () => _openPage(const AppPermissionsPage()),
+                  ),
+                  _HubTileData(
+                    icon: Icons.wifi_lock_rounded,
+                    title: 'Wi-Fi Security',
+                    subtitle: 'Network shield',
+                    color: CyberPalette.amber,
+                    onTap: () => _openPage(const WiFiSecurityPage()),
+                  ),
+                  _HubTileData(
+                    icon: Icons.fact_check_outlined,
+                    title: 'Account Checklist',
+                    subtitle: '2FA & passkeys',
+                    color: CyberPalette.cyan,
+                    onTap: () => _openPage(const AccountChecklistPage()),
+                  ),
+                ]),
+                const SizedBox(height: 20),
+                const _HomeSectionTitle(
+                  title: 'Quick help & share',
+                  subtitle: 'Urgent recovery steps and private device-to-device sharing',
+                ),
+                const SizedBox(height: 10),
+                _buildHubGrid([
+                  _HubTileData(
+                    icon: Icons.support_agent_rounded,
+                    title: 'I Was Scammed',
+                    subtitle: 'Step-by-step help',
+                    color: CyberPalette.danger,
+                    onTap: () => _openPage(const EmergencyPlaybookPage()),
+                  ),
+                  _HubTileData(
+                    icon: Icons.swap_horiz_rounded,
+                    title: 'File Share',
+                    subtitle: 'Private E2EE P2P',
+                    color: CyberPalette.success,
+                    onTap: () => _openPage(const OfflineFileSharePage()),
+                  ),
+                ]),
+                const SizedBox(height: 22),
+                _buildRecentActivity(recent),
+                const SizedBox(height: 16),
                 const _HomePrivacyNote(),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPhoneCheckupHero() {
+    final c = _checkupSnapshot;
+    final hasWarn = (c?.attentionCount ?? 0) > 0 || _attentionCount > 0;
+    final color = c == null
+        ? CyberPalette.accent
+        : c.score >= 85
+            ? CyberPalette.success
+            : c.score >= 65
+                ? CyberPalette.cyan
+                : c.score >= 40
+                    ? CyberPalette.amber
+                    : CyberPalette.danger;
+
+    final String title;
+    final String subtitle;
+    if (_loadingDashboard && c == null) {
+      title = 'Checking your phone...';
+      subtitle = _hasVirusTotalApiKey
+          ? 'VirusTotal connected · scanning device posture.'
+          : 'Scanning device security settings locally.';
+    } else if (c != null) {
+      title = 'Phone Checkup: ${c.score}/100';
+      subtitle = c.attentionCount > 0
+          ? '${c.attentionCount} item${c.attentionCount == 1 ? '' : 's'} need review · tap for fixes'
+          : '${c.overallLabel} · tap to inspect NFC, DNS, apps & clipboard';
+    } else if (hasWarn) {
+      title = '$_attentionCount recent result${_attentionCount == 1 ? '' : 's'} need review';
+      subtitle = 'Tap to run Phone Checkup and inspect device safety.';
+    } else {
+      title = 'Run Phone Checkup';
+      subtitle = 'Check updates, screen lock, USB debugging, NFC & privacy.';
+    }
+
+    return InkWell(
+      onTap: () => _openPage(const DeviceCheckupPage()),
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              color.withOpacity(0.18),
+              CyberPalette.surfaceRaised,
+            ],
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: color.withOpacity(0.55), width: 1.3),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: color.withOpacity(0.16),
+                borderRadius: BorderRadius.circular(15),
+              ),
+              child: Icon(Icons.health_and_safety_outlined, color: color, size: 30),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      color: CyberPalette.textPrimary,
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      color: CyberPalette.textSecondary,
+                      fontSize: 12,
+                      height: 1.32,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, color: color),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHubGrid(List<_HubTileData> tiles) {
+    final rows = <Widget>[];
+    for (var i = 0; i < tiles.length; i += 2) {
+      rows.add(
+        Row(
+          children: [
+            Expanded(child: _buildHubTile(tiles[i])),
+            const SizedBox(width: 10),
+            Expanded(
+              child: i + 1 < tiles.length
+                  ? _buildHubTile(tiles[i + 1])
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ),
+      );
+      if (i + 2 < tiles.length) rows.add(const SizedBox(height: 10));
+    }
+    return Column(children: rows);
+  }
+
+  Widget _buildHubTile(_HubTileData tile) {
+    return InkWell(
+      onTap: tile.onTap,
+      borderRadius: BorderRadius.circular(15),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: CyberPalette.surface,
+          borderRadius: BorderRadius.circular(15),
+          border: Border.all(color: CyberPalette.outline.withOpacity(0.6)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: tile.color.withOpacity(0.14),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(tile.icon, color: tile.color, size: 21),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              tile.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: CyberPalette.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              tile.subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: CyberPalette.textSecondary,
+                fontSize: 11.5,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1057,3 +1271,19 @@ class _RecentHistoryRow extends StatelessWidget {
   }
 }
 
+
+class _HubTileData {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _HubTileData({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.color,
+    required this.onTap,
+  });
+}

@@ -21,6 +21,8 @@ class CybersecurityToolkitApp extends StatefulWidget {
 }
 
 class _CybersecurityToolkitAppState extends State<CybersecurityToolkitApp> {
+  static const MethodChannel _sharedIntakeChannel =
+      MethodChannel('cybersecurity_toolkit/shared_intake');
   late AppLinks _appLinks;
   StreamSubscription<Uri>? _linkSubscription;
   String? _lastHandledUri;
@@ -30,6 +32,37 @@ class _CybersecurityToolkitAppState extends State<CybersecurityToolkitApp> {
   void initState() {
     super.initState();
     _initDeepLinks();
+    _initSharedTextIntake();
+  }
+
+  Future<void> _initSharedTextIntake() async {
+    _sharedIntakeChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onSharedText' && call.arguments is String) {
+        final text = (call.arguments as String).trim();
+        if (text.isNotEmpty) _openSharedText(text);
+      }
+    });
+    if (!Platform.isAndroid) return;
+    try {
+      final initial =
+          await _sharedIntakeChannel.invokeMethod<String>('consumeSharedText');
+      if (initial != null && initial.trim().isNotEmpty) {
+        _openSharedText(initial.trim());
+      }
+    } catch (_) {
+      // Ignore gracefully when no shared text is queued.
+    }
+  }
+
+  Future<void> _openSharedText(String text) async {
+    await Future.delayed(const Duration(milliseconds: 350));
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return;
+    navigator.push(
+      MaterialPageRoute(
+        builder: (_) => ScamAnalyzerPage(initialText: text),
+      ),
+    );
   }
 
   @override

@@ -10,7 +10,9 @@ class ScanQRPage extends StatefulWidget {
 class _ScanQRPageState extends State<ScanQRPage> {
   final MobileScannerController _controller = MobileScannerController();
   String? _scannedText;
+  ParsedQrPayload? _parsed;
   bool _scannedIsUrl = false;
+  bool _revealWifiPassword = false;
   bool _isChecking = false;
   String _checkStatusMsg = 'Analyzing URL...';
   Map<String, dynamic>? _checkResult;
@@ -31,10 +33,12 @@ class _ScanQRPageState extends State<ScanQRPage> {
     if (value == null || value.isEmpty) return;
 
     _controller.stop();
-    final isUrl = value.startsWith('http://') || value.startsWith('https://');
+    final parsed = QrPayloadHelpers.inspect(value);
     setState(() {
       _scannedText = value;
-      _scannedIsUrl = isUrl;
+      _parsed = parsed;
+      _scannedIsUrl = parsed.type == QrPayloadType.url;
+      _revealWifiPassword = false;
     });
   }
 
@@ -231,6 +235,13 @@ class _ScanQRPageState extends State<ScanQRPage> {
     final methodUsed = _checkResult?['method_used'] as String?;
     final details = _checkResult?['details'] as String? ?? '';
 
+    final parsed = _parsed ?? QrPayloadHelpers.inspect(_scannedText!);
+    final riskColor = parsed.riskLevel == 'danger'
+        ? CyberPalette.danger
+        : parsed.riskLevel == 'caution'
+            ? CyberPalette.amber
+            : CyberPalette.success;
+
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(20.0),
@@ -243,12 +254,22 @@ class _ScanQRPageState extends State<ScanQRPage> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: CyberPalette.surface,
+                    color: riskColor.withOpacity(0.14),
                     borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: riskColor.withOpacity(0.5)),
                   ),
                   child: Icon(
-                    _scannedIsUrl ? Icons.link : Icons.qr_code_scanner,
-                    color: Colors.white,
+                    parsed.type == QrPayloadType.dangerousScheme
+                        ? Icons.block_rounded
+                        : parsed.type == QrPayloadType.wifi
+                            ? Icons.wifi_rounded
+                            : parsed.type == QrPayloadType.upiPayment ||
+                                    parsed.type == QrPayloadType.cryptoPayment
+                                ? Icons.payments_outlined
+                                : _scannedIsUrl
+                                    ? Icons.link_rounded
+                                    : Icons.qr_code_scanner_rounded,
+                    color: riskColor,
                     size: 28,
                   ),
                 ),
@@ -258,19 +279,19 @@ class _ScanQRPageState extends State<ScanQRPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _scannedIsUrl ? 'URL Detected' : 'QR Code Content',
-                        style: const TextStyle(
-                          color: Colors.white,
+                        parsed.title,
+                        style: TextStyle(
+                          color: parsed.riskLevel == 'danger'
+                              ? CyberPalette.danger
+                              : Colors.white,
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                       Text(
-                        _scannedIsUrl
-                            ? 'Tap Check for Threats to analyse'
-                            : 'Plain text content',
+                        parsed.summary,
                         style: TextStyle(
-                          color: Colors.white.withOpacity(0.6),
+                          color: Colors.white.withOpacity(0.72),
                           fontSize: 12,
                         ),
                       ),
@@ -280,56 +301,149 @@ class _ScanQRPageState extends State<ScanQRPage> {
               ],
             ),
 
-            const SizedBox(height: 20),
-
-            // Content box with inline copy icon
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
-              decoration: BoxDecoration(
-                color: CyberPalette.surface,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: CyberPalette.outline),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: SelectableText(
-                      _scannedText!,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                  GestureDetector(
-                    onTap: () {
-                      Clipboard.setData(ClipboardData(text: _scannedText!));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Copied to clipboard'),
-                          duration: Duration(seconds: 2),
+            if (parsed.warnings.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: riskColor.withOpacity(0.11),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: riskColor),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: parsed.warnings
+                      .map(
+                        (w) => Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            '• $w',
+                            style: const TextStyle(
+                              color: CyberPalette.textPrimary,
+                              fontSize: 12.5,
+                              height: 1.38,
+                            ),
+                          ),
                         ),
-                      );
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      margin: const EdgeInsets.only(left: 8),
-                      decoration: BoxDecoration(
-                        color: CyberPalette.accent.withOpacity(0.15),
-                        borderRadius: BorderRadius.circular(6),
+                      )
+                      .toList(),
+                ),
+              ),
+            ],
+
+            if (parsed.details.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: CyberPalette.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: CyberPalette.outline),
+                ),
+                child: Column(
+                  children: parsed.details.entries.map((entry) {
+                    final isPassword = entry.key == 'Password';
+                    final shown = isPassword && !_revealWifiPassword
+                        ? '••••••••••••'
+                        : entry.value;
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 92,
+                            child: Text(
+                              entry.key,
+                              style: const TextStyle(
+                                color: CyberPalette.textSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: SelectableText(
+                              shown,
+                              style: const TextStyle(
+                                color: CyberPalette.textPrimary,
+                                fontSize: 13,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ),
+                          if (isPassword)
+                            IconButton(
+                              tooltip: _revealWifiPassword ? 'Hide' : 'Show',
+                              icon: Icon(
+                                _revealWifiPassword
+                                    ? Icons.visibility_off_outlined
+                                    : Icons.visibility_outlined,
+                                size: 18,
+                              ),
+                              onPressed: () => setState(
+                                () => _revealWifiPassword = !_revealWifiPassword,
+                              ),
+                            ),
+                        ],
                       ),
-                      child: const Icon(
-                        Icons.copy,
-                        color: Colors.white54,
-                        size: 18,
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 16),
+
+            // Raw content box with inline copy icon (masked for Wi-Fi QR unless revealed)
+            if (parsed.type != QrPayloadType.wifi || _revealWifiPassword)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+                decoration: BoxDecoration(
+                  color: CyberPalette.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: CyberPalette.outline),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: SelectableText(
+                        _scannedText!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    GestureDetector(
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: _scannedText!));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Copied to clipboard'),
+                            duration: Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        margin: const EdgeInsets.only(left: 8),
+                        decoration: BoxDecoration(
+                          color: CyberPalette.accent.withOpacity(0.15),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Icon(
+                          Icons.copy,
+                          color: Colors.white54,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
 
             const SizedBox(height: 20),
 
@@ -534,7 +648,9 @@ class _ScanQRPageState extends State<ScanQRPage> {
                 onPressed: () {
                   setState(() {
                     _scannedText = null;
+                    _parsed = null;
                     _scannedIsUrl = false;
+                    _revealWifiPassword = false;
                     _checkResult = null;
                     _isChecking = false;
                     _usedCache = false;
