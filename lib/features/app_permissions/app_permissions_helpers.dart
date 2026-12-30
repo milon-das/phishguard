@@ -76,6 +76,7 @@ class AppPermissionsHelpers {
     'com.sec.android.app.samsungapps',
     'com.huawei.appmarket',
     'com.xiaomi.mipicks',
+    'com.xiaomi.discover',
     'com.oppo.market',
     'com.heytap.market',
     'com.vivo.appstore',

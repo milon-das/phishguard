@@ -49,6 +49,16 @@ void main() {
       expect(report.signals.any((s) => s.category == 'otp_theft'), isTrue);
     });
 
+    test('flags urgent bank-locked + Verify OTP phishing SMS as HIGH SCAM RISK', () {
+      final report = ScamAnalyzerHelpers.analyze(
+        'URGENT: Your bank account is locked. Verify OTP at hxxp://secure-bank-alert[.]top/login',
+      );
+      expect(report.level, ScamVerdictLevel.highRisk);
+      expect(report.signals.any((s) => s.category == 'otp_theft'), isTrue);
+      expect(report.signals.any((s) => s.category == 'urgency'), isTrue);
+      expect(report.signals.any((s) => s.category == 'risky_tld'), isTrue);
+    });
+
     test('does NOT false-positive on normal benign chat message', () {
       final report = ScamAnalyzerHelpers.analyze(
         'Hey, are we still meeting for coffee at 5 PM? Let me know when you leave.',

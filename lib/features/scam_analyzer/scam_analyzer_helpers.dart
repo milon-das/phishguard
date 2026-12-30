@@ -167,7 +167,7 @@ class ScamAnalyzerHelpers {
 
     // 3. OTP / PIN / financial credential harvesting
     final asksOtpOrPin = RegExp(
-      r'(share\s+(the\s+|your\s+)?(otp|code|pin|cvv)|send\s+(me\s+)?(the\s+|your\s+)?(otp|code|pin)|give\s+.*(otp|pin|password|cvv)|read\s+out\s+the\s+code|enter\s+your\s+(card|cvv|pin|ssn|nid))',
+      r'((share|send|give|verify|confirm|submit|validate|enter)\s+(me\s+)?(the\s+|your\s+)?(otp|code|pin|cvv|password)|read\s+out\s+the\s+code|enter\s+your\s+(card|cvv|pin|ssn|nid))',
     ).hasMatch(lower);
     if (asksOtpOrPin) {
       score += 50;
@@ -196,7 +196,7 @@ class ScamAnalyzerHelpers {
 
     // 5. Urgency / fear / threat
     if (RegExp(
-      r'(account\s+(has\s+been\s+)?(suspended|locked|blocked|closed|frozen|compromised)|within\s+\d+\s*(hour|hr|minute|min)|final\s+(notice|warning)|urgent\s+action|verify\s+(immediately|now|your\s+account)|legal\s+action|arrest\s+warrant|tax\s+refund)',
+      r'((bank\s+)?account\s+(is\s+|was\s+|has\s+been\s+)?(suspended|locked|blocked|closed|frozen|compromised)|within\s+\d+\s*(hour|hr|minute|min)|final\s+(notice|warning)|\burgent\s*[:!]|urgent\s+action|verify\s+(immediately|now|your\s+account)|legal\s+action|arrest\s+warrant|tax\s+refund)',
     ).hasMatch(lower)) {
       score += 22;
       signals.add(const ScamSignal(
@@ -251,7 +251,7 @@ class ScamAnalyzerHelpers {
         severity: 'high',
         title: 'Direct app/installer download link',
         explanation:
-            'Links directly to an `.apk`, `.exe`, or `.msi` file outside an official app store.',
+            'Links directly to an .apk, .exe, or .msi file outside an official app store.',
       ));
     }
     if (mismatchedBrand != null && mismatchedHost != null) {
@@ -318,7 +318,7 @@ class ScamAnalyzerHelpers {
     } else if (level == ScamVerdictLevel.caution) {
       advice.add('Verify the sender using an official phone number or app before taking action.');
       if (urls.isNotEmpty) {
-        advice.add('Tap "Check Link" below to scan the extracted URL against threat databases.');
+        advice.add('Tap "Scan URL" below to scan the extracted URL against threat databases.');
       }
     } else {
       advice.add('No common phishing or ClickFix patterns were detected offline.');

@@ -27,6 +27,13 @@ void main() {
       );
       expect(
         AppPermissionsHelpers.classifyInstaller(
+          installerPackage: 'com.xiaomi.discover',
+          isSystem: false,
+        ),
+        InstallerCategory.oemStore,
+      );
+      expect(
+        AppPermissionsHelpers.classifyInstaller(
           installerPackage: 'com.google.android.packageinstaller',
           isSystem: false,
         ),

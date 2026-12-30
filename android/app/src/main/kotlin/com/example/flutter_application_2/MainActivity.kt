@@ -1253,7 +1253,6 @@ class MainActivity : FlutterActivity() {
 
     private fun openPrivacyDashboard(result: MethodChannel.Result) {
         val candidates = listOf(
-            Intent("android.intent.action.VIEW_PERMISSION_USAGE"),
             Intent(Settings.ACTION_PRIVACY_SETTINGS),
             Intent(Settings.ACTION_SECURITY_SETTINGS)
         )
