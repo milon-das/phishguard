@@ -41,6 +41,8 @@ part 'core/history/history_store.dart';
 part 'core/utils/url_expander.dart';
 part 'app/cybersecurity_toolkit_app.dart';
 part 'features/home/home_page.dart';
+part 'features/data_breach/data_breach_helpers.dart';
+part 'features/data_breach/data_breach_service.dart';
 part 'features/data_breach/data_breach_page.dart';
 part 'features/app_permissions/app_permissions_page.dart';
 part 'features/wifi_security/wifi_security_page.dart';

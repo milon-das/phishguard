@@ -24,6 +24,7 @@ import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import android.provider.MediaStore
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -38,6 +39,7 @@ import kotlin.math.max
 class MainActivity : FlutterActivity() {
     private val channelName = "cybersecurity_toolkit/device_inspection"
     private val mediaChannelName = "cybersecurity_toolkit/media_store"
+    private val screenSecurityChannelName = "cybersecurity_toolkit/screen_security"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -80,6 +82,26 @@ class MainActivity : FlutterActivity() {
                 "publishVerifiedFile" -> publishVerifiedFileCall(call, result)
                 "openPublishedFile" -> openPublishedFile(call, result)
                 "copyPublishedFileForScan" -> copyPublishedFileForScan(call, result)
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            screenSecurityChannelName
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setSecureScreen" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    runOnUiThread {
+                        if (enabled) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                        result.success(null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

@@ -1,0 +1,115 @@
+appId: com.example.flutter_application_2
+name: Data Breach upgrades live verification
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- extendedWaitUntil:
+    visible: "(?s).*Cybersecurity Toolkit.*"
+    timeout: 15000
+- swipe:
+    start: "80%,89%"
+    end: "15%,89%"
+    duration: 500
+- tapOn:
+    text: "(?s).*Data Breach.*"
+- assertVisible: "Check if your data was exposed"
+- assertVisible: "Email"
+- assertVisible: "Password"
+- assertVisible: "Phone"
+- assertVisible: "Username"
+- assertVisible: "Website"
+- assertNotVisible: "Powered by LeakCheck"
+- takeScreenshot: 12_breach_home
+
+# 1. Password check (HIBP k-anonymity + local strength + FLAG_SECURE)
+- tapOn: "Password"
+- assertVisible: "Screen protected"
+- tapOn:
+    text: "Enter password privately"
+- inputText: "123456"
+- assertVisible: "Local strength: Very Weak"
+- hideKeyboard
+- tapOn: "Check for Breaches"
+- extendedWaitUntil:
+    visible: "BREACHED"
+    timeout: 25000
+- scrollUntilVisible:
+    element:
+      text: "(?s).*On-device strength: Very Weak.*"
+    direction: DOWN
+- assertVisible:
+    text: "(?s).*Extremely common.*"
+
+# 2. Email check (LeakCheck + XposedOrNot + Stealer Logs + risk-grouped fields + collapsed sources)
+- scrollUntilVisible:
+    element: "Email"
+    direction: UP
+- tapOn: "Email"
+- tapOn:
+    text: "name@example.com"
+- inputText: "test@example.com"
+- hideKeyboard
+- tapOn: "Check for Breaches"
+- extendedWaitUntil:
+    visible: "STEALER LOG DETECTED"
+    timeout: 35000
+- scrollUntilVisible:
+    element: "High Urgency: Infostealer Malware Logs"
+    direction: DOWN
+- assertVisible: "Exposed data categories"
+- assertVisible: "Critical"
+- takeScreenshot: 12_breach_email
+
+# 3. Phone check (LeakCheck native + privacy warning + SIM-swap checklist)
+- scrollUntilVisible:
+    element: "Phone"
+    direction: UP
+- tapOn: "Phone"
+- assertVisible:
+    text: "(?s).*no k-anonymity.*"
+- tapOn:
+    text: "+1 555 123 4567 (with country code)"
+- inputText: "15551234567"
+- hideKeyboard
+- tapOn: "Check for Breaches"
+- extendedWaitUntil:
+    visible: "BREACHED"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "What you should do now"
+    direction: DOWN
+- takeScreenshot: 12_breach_phone
+
+# 4. Website check (HIBP free catalog + Hudson Rock live infostealer summary)
+- scrollUntilVisible:
+    element: "Website"
+    direction: UP
+- tapOn: "Website"
+- tapOn:
+    text: "adobe.com"
+- inputText: "adobe.com"
+- hideKeyboard
+- tapOn: "Check Website"
+- extendedWaitUntil:
+    visible: "PUBLIC BREACHES FOUND"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Infostealer Exposure (Hudson Rock)"
+    direction: DOWN
+- assertVisible:
+    text: "(?s).*Adobe.*"
+- takeScreenshot: 12_breach_website
+
+# 5. History privacy check — raw email/phone must NOT be stored
+- back
+- tapOn:
+    text: "(?s).*Scan history.*"
+- extendedWaitUntil:
+    visible: "t***m@example.com"
+    timeout: 10000
+- assertNotVisible: "test@example.com"
+- assertVisible: "***4567"
+- assertNotVisible: "15551234567"
+- assertVisible: "adobe.com"
+- takeScreenshot: 12_breach_history_masked

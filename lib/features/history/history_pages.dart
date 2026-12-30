@@ -1026,16 +1026,28 @@ class HistoryDetailPage extends StatelessWidget {
   }
 }
 
-class DataBreachHistoryDetailPage extends StatelessWidget {
+class DataBreachHistoryDetailPage extends StatefulWidget {
   final HistoryItem item;
 
   const DataBreachHistoryDetailPage({super.key, required this.item});
 
   @override
+  State<DataBreachHistoryDetailPage> createState() =>
+      _DataBreachHistoryDetailPageState();
+}
+
+class _DataBreachHistoryDetailPageState
+    extends State<DataBreachHistoryDetailPage> {
+  bool _showAllSources = false;
+
+  @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     final data = item.fullData ?? <String, dynamic>{};
-    final breached = item.verdict.toLowerCase() == 'breached';
-    final color = breached ? Colors.red : Colors.green;
+    final stealerDetected = data['stealer_detected'] == true;
+    final breached =
+        item.verdict.toLowerCase() == 'breached' || stealerDetected;
+    final color = breached ? CyberPalette.danger : CyberPalette.success;
     final queryType = data['query_type']?.toString() ?? item.type;
     final provider = data['provider']?.toString() ?? 'Unknown';
     final queryDisplay = data['query_display']?.toString() ?? item.name;
@@ -1049,9 +1061,23 @@ class DataBreachHistoryDetailPage extends StatelessWidget {
         ? List<String>.from(
             (data['fields'] as List).map((value) => value.toString()))
         : <String>[];
-    final sources = data['sources'] is List
-        ? (data['sources'] as List).whereType<Map>().toList()
-        : <Map>[];
+    final sources = DataBreachHelpers.sortBreachSources(
+      data['sources'] is List
+          ? (data['sources'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList()
+          : <Map<String, dynamic>>[],
+    );
+    final groupedFields = DataBreachHelpers.groupExposedFields(fields);
+    final checklist = DataBreachHelpers.buildActionChecklist(
+      queryType: queryType,
+      breached: breached,
+      stealerDetected: stealerDetected,
+      rawFields: fields,
+    );
+    final visibleSources =
+        _showAllSources ? sources : sources.take(10).toList();
 
     return Scaffold(
       backgroundColor: CyberPalette.background,
@@ -1076,28 +1102,44 @@ class DataBreachHistoryDetailPage extends StatelessWidget {
                             ? Icons.warning_amber_rounded
                             : Icons.check_circle,
                         color: Colors.white,
-                        size: 48,
+                        size: 46,
                       ),
                       const Spacer(),
-                      const SizedBox(width: 48),
+                      IconButton(
+                        tooltip: 'Copy summary',
+                        icon: const Icon(Icons.copy_rounded, color: Colors.white),
+                        onPressed: () {
+                          Clipboard.setData(
+                            ClipboardData(
+                              text: DataBreachHelpers.buildBreachSummaryText(data),
+                            ),
+                          );
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Masked breach summary copied.'),
+                            ),
+                          );
+                        },
+                      ),
                     ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    item.verdict,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                    ),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    item.detectionStats,
-                    style: const TextStyle(color: Colors.white, fontSize: 15),
+                    stealerDetected ? 'Stealer Log Detected' : item.verdict,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 26,
+                      fontWeight: FontWeight.bold,
+                    ),
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 6),
+                  Text(
+                    item.detectionStats,
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1118,7 +1160,7 @@ class DataBreachHistoryDetailPage extends StatelessWidget {
             ),
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
+                padding: const EdgeInsets.all(20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1133,7 +1175,7 @@ class DataBreachHistoryDetailPage extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                     _detailCard(
                       title: 'Checked',
                       child: Text(
@@ -1142,116 +1184,188 @@ class DataBreachHistoryDetailPage extends StatelessWidget {
                             const TextStyle(color: Colors.white, fontSize: 14),
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                     _detailCard(
                       title: 'Result summary',
                       child: Text(
                         queryType == 'Password'
                             ? (breached
-                                ? 'This password appeared $occurrenceCount time${occurrenceCount == 1 ? '' : 's'} in the HIBP password corpus.'
+                                ? 'This password appeared ${DataBreachHelpers.formatCount(occurrenceCount)} time${occurrenceCount == 1 ? '' : 's'} in the HIBP password corpus.'
                                 : 'This password was not found in the HIBP password corpus.')
                             : (breached
-                                ? '$found matching breach record${found == 1 ? '' : 's'} were reported.'
+                                ? '${DataBreachHelpers.formatCount(found)} matching breach record${found == 1 ? '' : 's'} reported.'
                                 : 'No matching breach records were reported.'),
                         style: const TextStyle(
                             color: Colors.white, fontSize: 14, height: 1.45),
                       ),
                     ),
                     if (fields.isNotEmpty && queryType != 'Password') ...[
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 20),
                       const Text(
                         'Exposed Data Categories',
                         style: TextStyle(
                           color: Colors.white,
-                          fontSize: 18,
+                          fontSize: 16,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: fields
-                            .map((field) => Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 7),
-                                  decoration: BoxDecoration(
-                                    color: CyberPalette.surface,
-                                    borderRadius: BorderRadius.circular(16),
-                                    border: Border.all(color: Colors.white24),
-                                  ),
-                                  child: Text(
-                                    field.replaceAll('_', ' '),
-                                    style: const TextStyle(
-                                        color: Colors.white70, fontSize: 12),
-                                  ),
-                                ))
-                            .toList(),
-                      ),
+                      const SizedBox(height: 10),
+                      for (final entry in [
+                        (BreachRiskLevel.critical, 'Critical', CyberPalette.danger),
+                        (BreachRiskLevel.medium, 'Medium', CyberPalette.amber),
+                        (BreachRiskLevel.low, 'Other', CyberPalette.textSecondary),
+                      ])
+                        if (groupedFields[entry.$1]!.isNotEmpty) ...[
+                          Text(
+                            entry.$2,
+                            style: TextStyle(
+                              color: entry.$3,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: groupedFields[entry.$1]!
+                                .map((field) => Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 6),
+                                      decoration: BoxDecoration(
+                                        color: entry.$3.withOpacity(0.12),
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                            color: entry.$3.withOpacity(0.45)),
+                                      ),
+                                      child: Text(
+                                        field,
+                                        style: TextStyle(
+                                            color: entry.$3, fontSize: 12),
+                                      ),
+                                    ))
+                                .toList(),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                     ],
                     if (sources.isNotEmpty) ...[
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 16),
                       Text(
                         'Breach Sources (${sources.length})',
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 18,
+                          fontSize: 16,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(height: 12),
-                      ...sources.map((source) => Container(
-                            margin: const EdgeInsets.only(bottom: 10),
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: CyberPalette.surface,
-                              borderRadius: BorderRadius.circular(14),
+                      const SizedBox(height: 10),
+                      ...visibleSources.map((source) {
+                        final name =
+                            DataBreachHelpers.formatBreachName(source['name']);
+                        final date =
+                            DataBreachHelpers.formatBreachDate(source['date']);
+                        final isStealer = source['is_stealer'] == true ||
+                            DataBreachHelpers.isStealerLogSource(name);
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: CyberPalette.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isStealer
+                                  ? CyberPalette.danger
+                                  : Colors.transparent,
                             ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.storage,
-                                    color: Colors.white54, size: 20),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Text(
-                                    source['name']?.toString() ??
-                                        'Unknown source',
-                                    style: const TextStyle(
-                                        color: Colors.white, fontSize: 14),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                isStealer
+                                    ? Icons.bug_report_rounded
+                                    : Icons.storage_rounded,
+                                color: isStealer
+                                    ? CyberPalette.danger
+                                    : Colors.white54,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  name,
+                                  style: TextStyle(
+                                    color: isStealer
+                                        ? CyberPalette.danger
+                                        : Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: isStealer
+                                        ? FontWeight.w700
+                                        : FontWeight.normal,
                                   ),
                                 ),
-                                Text(
-                                  source['date']?.toString() ?? 'Unknown date',
-                                  style: const TextStyle(
-                                      color: Colors.white54, fontSize: 12),
-                                ),
-                              ],
-                            ),
-                          )),
+                              ),
+                              Text(
+                                date,
+                                style: const TextStyle(
+                                    color: Colors.white54, fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                      if (sources.length > 10)
+                        TextButton(
+                          onPressed: () =>
+                              setState(() => _showAllSources = !_showAllSources),
+                          child: Text(
+                            _showAllSources
+                                ? 'Show fewer'
+                                : 'Show all ${sources.length} sources',
+                          ),
+                        ),
                     ],
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 18),
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: breached
-                            ? Colors.red.withOpacity(0.1)
-                            : Colors.green.withOpacity(0.1),
+                        color: color.withOpacity(0.10),
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: color.withOpacity(0.6)),
                       ),
-                      child: Text(
-                        breached
-                            ? 'Recommended action: change affected passwords, avoid password reuse, and enable two-factor authentication.'
-                            : 'No match is reassuring, but it cannot guarantee that the data has never been exposed elsewhere.',
-                        style:
-                            TextStyle(color: color, fontSize: 13, height: 1.45),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Recommended actions',
+                            style: TextStyle(
+                              color: color,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          ...checklist.map(
+                            (step) => Padding(
+                              padding: const EdgeInsets.only(bottom: 5),
+                              child: Text(
+                                '• $step',
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 16),
                     Center(
                       child: Text(
-                        'Source: $provider',
+                        'Sources: $provider',
                         style: const TextStyle(
                             color: Colors.white38, fontSize: 11),
                       ),

@@ -178,32 +178,47 @@ class HistoryManager {
     return null;
   }
 
-  // Find a cached Data Breach lookup (email/username only).
-  // Password searches are intentionally never cached because storing a reusable
-  // password fingerprint would weaken the privacy guarantees of the feature.
+  // Find a cached Data Breach lookup (email/phone/username/website only).
+  // Uses a SHA-256 breach_cache_key so raw personal identifiers never need to
+  // be saved in plaintext SharedPreferences. Also supports legacy unmasked items.
+  // Password searches are intentionally never cached.
   static Future<HistoryItem?> getCachedDataBreachResult(
     String identifier,
-    String type,
-  ) async {
+    String type, {
+    String? cacheKey,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final List<String> historyJson = prefs.getStringList(_historyKey) ?? [];
-    final normalizedIdentifier = type == 'Breach Email'
-        ? identifier.trim().toLowerCase()
-        : identifier.trim();
+    final normalizedIdentifier =
+        (type == 'Breach Email' || type == 'Breach Website')
+            ? identifier.trim().toLowerCase()
+            : identifier.trim();
 
     for (final jsonStr in historyJson) {
       try {
         final Map<String, dynamic> map = json.decode(jsonStr);
         final item = HistoryItem.fromJson(map);
 
-        final storedIdentifier = type == 'Breach Email'
-            ? item.name.trim().toLowerCase()
-            : item.name.trim();
+        if (item.type != type ||
+            !item.isCacheValid ||
+            item.fullData?['feature'] != 'data_breach') {
+          continue;
+        }
 
-        if (item.type == type &&
-            storedIdentifier == normalizedIdentifier &&
-            item.isCacheValid &&
-            item.fullData?['feature'] == 'data_breach') {
+        final storedCacheKey = item.fullData?['breach_cache_key']?.toString();
+        if (cacheKey != null &&
+            cacheKey.isNotEmpty &&
+            storedCacheKey != null &&
+            storedCacheKey == cacheKey) {
+          return item;
+        }
+
+        final storedIdentifier =
+            (type == 'Breach Email' || type == 'Breach Website')
+                ? item.name.trim().toLowerCase()
+                : item.name.trim();
+
+        if (storedIdentifier == normalizedIdentifier) {
           return item;
         }
       } catch (_) {
