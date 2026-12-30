@@ -37,6 +37,14 @@ class _P2pShareInvitation {
     return _airBase64UrlEncode(digest.bytes.take(24).toList());
   }
 
+  /// Distinct opaque room ID for the optional zero-storage WSS binary fallback.
+  String get streamRoomId {
+    final digest = sha256.convert(
+      utf8.encode('CST-P2P-STREAM-v3:$roomId'),
+    );
+    return _airBase64UrlEncode(digest.bytes.take(24).toList());
+  }
+
   /// Separate 256-bit key strictly for blind encryption of signaling envelopes.
   Uint8List get signalKey => _p2pHkdfSha256(
         ikm: pskBytes,
@@ -523,4 +531,118 @@ class _P2pFrameQueue {
     }
     return _items.removeFirst();
   }
+}
+
+/// Thin abstraction over either WebRTC DataChannel (direct P2P) or the
+/// zero-storage encrypted WSS binary relay (fallback for strict symmetric NAT).
+class _P2pBinaryChannel {
+  final Future<void> Function(Uint8List frame) _send;
+  final Future<void> Function() _close;
+  final bool isRelay;
+
+  const _P2pBinaryChannel({
+    required Future<void> Function(Uint8List frame) onSend,
+    required Future<void> Function() onClose,
+    required this.isRelay,
+  })  : _send = onSend,
+        _close = onClose;
+
+  factory _P2pBinaryChannel.fromDataChannel(rtc.RTCDataChannel dc) {
+    return _P2pBinaryChannel(
+      isRelay: false,
+      onSend: (frame) async {
+        await _p2pWaitForChannelDrain(dc);
+        await dc.send(rtc.RTCDataChannelMessage.fromBinary(frame));
+      },
+      onClose: () async {
+        try {
+          await dc.close();
+        } catch (_) {}
+      },
+    );
+  }
+
+  Future<void> send(Uint8List frame) => _send(frame);
+  Future<void> close() => _close();
+}
+
+Future<_P2pBinaryChannel> _p2pConnectStreamRelay({
+  required _P2pShareInvitation invitation,
+  required String role,
+  required _P2pFrameQueue frames,
+}) async {
+  final baseHttp = await BackendSettings.getBaseUrl();
+  final httpUri = Uri.parse(baseHttp);
+  final wsScheme = httpUri.scheme == 'http' ? 'ws' : 'wss';
+  final wsUri = httpUri.replace(
+    scheme: wsScheme,
+    path:
+        '${httpUri.path.replaceAll(RegExp(r'/$'), '')}/ws/share/${invitation.streamRoomId}/stream',
+    queryParameters: {'role': role},
+  );
+
+  final ws = await WebSocket.connect(wsUri.toString())
+      .timeout(const Duration(seconds: 25));
+  ws.pingInterval = const Duration(seconds: 20);
+
+  final paired = Completer<void>();
+  bool closed = false;
+
+  final sub = ws.listen(
+    (raw) {
+      if (raw is List<int>) {
+        final bytes = raw is Uint8List ? raw : Uint8List.fromList(raw);
+        if (!paired.isCompleted) {
+          if (bytes.length == 1 && bytes[0] == 0) {
+            paired.complete();
+            return;
+          }
+          paired.complete();
+        }
+        if (bytes.isNotEmpty) {
+          frames.push(bytes);
+        }
+      }
+    },
+    onError: (e) {
+      if (!paired.isCompleted) {
+        paired.completeError(SocketException('Encrypted relay failed: $e'));
+      }
+      if (!closed) frames.close('Encrypted relay connection failed.');
+    },
+    onDone: () {
+      if (!paired.isCompleted) {
+        paired.completeError(
+          const SocketException('Peer did not join the encrypted relay.'),
+        );
+      }
+      if (!closed) frames.close('The peer closed the encrypted relay.');
+    },
+  );
+
+  try {
+    await paired.future.timeout(const Duration(seconds: 65));
+  } catch (e) {
+    closed = true;
+    await sub.cancel();
+    try {
+      await ws.close();
+    } catch (_) {}
+    rethrow;
+  }
+
+  return _P2pBinaryChannel(
+    isRelay: true,
+    onSend: (frame) async {
+      if (closed) throw const SocketException('Encrypted relay closed.');
+      ws.add(frame);
+    },
+    onClose: () async {
+      closed = true;
+      await sub.cancel();
+      try {
+        await ws.close();
+      } catch (_) {}
+    },
+  );
 }

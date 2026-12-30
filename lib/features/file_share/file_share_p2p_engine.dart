@@ -16,11 +16,14 @@ class _P2pSenderSession {
   _P2pBlindSignalingClient? _sig;
   rtc.RTCPeerConnection? _pc;
   rtc.RTCDataChannel? _dc;
+  _P2pBinaryChannel? _channel;
+  Timer? _fallbackTimer;
   final _P2pFrameQueue _frames = _P2pFrameQueue();
   final List<rtc.RTCIceCandidate> _pendingRemoteIce = [];
   Completer<bool>? _approvalCompleter;
   bool _remoteDescSet = false;
   bool _offerSent = false;
+  bool _fallingBack = false;
   bool _transferStarted = false;
   bool _cancelled = false;
   bool _disposed = false;
@@ -77,11 +80,9 @@ class _P2pSenderSession {
     };
 
     pc.onConnectionState = (state) {
-      if (_disposed) return;
+      if (_disposed || _transferStarted) return;
       if (state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        onFailed(
-          'Could not connect directly across these networks. Try same Wi-Fi, mobile hotspot, or Offline LAN mode.',
-        );
+        unawaited(_fallbackToWssRelay());
       }
     };
 
@@ -95,10 +96,15 @@ class _P2pSenderSession {
 
   void _wireDataChannel(rtc.RTCDataChannel dc) {
     dc.onDataChannelState = (state) {
-      if (_disposed) return;
+      if (_disposed || _fallingBack) return;
       if (state == rtc.RTCDataChannelState.RTCDataChannelOpen) {
-        unawaited(_onChannelOpen());
-      } else if (state == rtc.RTCDataChannelState.RTCDataChannelClosed) {
+        _fallbackTimer?.cancel();
+        _fallbackTimer = null;
+        final ch = _P2pBinaryChannel.fromDataChannel(dc);
+        _channel = ch;
+        unawaited(_onChannelOpen(ch));
+      } else if (state == rtc.RTCDataChannelState.RTCDataChannelClosed &&
+          _transferStarted) {
         _frames.close('The receiver closed the P2P channel.');
       }
     };
@@ -120,6 +126,52 @@ class _P2pSenderSession {
       'sdp': offer.sdp,
       'sdpType': offer.type,
     });
+    _fallbackTimer?.cancel();
+    _fallbackTimer = Timer(const Duration(seconds: 12), () {
+      if (!_transferStarted && !_disposed && !_fallingBack) {
+        unawaited(_fallbackToWssRelay());
+      }
+    });
+  }
+
+  Future<void> _fallbackToWssRelay() async {
+    if (_fallingBack || _transferStarted || _disposed || _cancelled) return;
+    _fallingBack = true;
+    _fallbackTimer?.cancel();
+    _fallbackTimer = null;
+    onStatus(
+      'Direct P2P blocked by NAT — switching to zero-storage encrypted relay…',
+    );
+    await _sig?.close();
+    _sig = null;
+    try {
+      await _dc?.close();
+    } catch (_) {}
+    _dc = null;
+    try {
+      await _pc?.close();
+    } catch (_) {}
+    _pc = null;
+
+    try {
+      final relay = await _p2pConnectStreamRelay(
+        invitation: invitation,
+        role: 'sender',
+        frames: _frames,
+      );
+      if (_disposed || _cancelled) {
+        await relay.close();
+        return;
+      }
+      _channel = relay;
+      await _onChannelOpen(relay);
+    } catch (e) {
+      if (!_disposed && !_cancelled) {
+        onFailed(
+          'Could not connect directly or via encrypted relay. ${e.toString().replaceFirst('SocketException: ', '')}',
+        );
+      }
+    }
   }
 
   Future<void> _handleSignal(Map<String, dynamic> msg) async {
@@ -158,22 +210,25 @@ class _P2pSenderSession {
     }
   }
 
-  Future<void> _onChannelOpen() async {
+  Future<void> _onChannelOpen(_P2pBinaryChannel channel) async {
     if (_transferStarted || _disposed) return;
     _transferStarted = true;
-    final dc = _dc!;
-    final pc = _pc!;
+    final pc = _pc;
     final startedAt = DateTime.now();
     RandomAccessFile? input;
 
-    // Close the blind signaling WebSocket immediately — zero further relay contact!
+    // Close the blind signaling WebSocket immediately — zero further signaling contact!
     unawaited(_sig?.close());
     _sig = null;
 
     try {
-      _pathLabel = await _p2pDescribeConnectionPath(pc);
+      _pathLabel = channel.isRelay
+          ? 'Encrypted Relay (WSS TLS 1.3)'
+          : (pc != null
+              ? await _p2pDescribeConnectionPath(pc)
+              : 'Direct P2P (Encrypted)');
       if (!_disposed) onPath(_pathLabel);
-      onStatus('P2P link open ($_pathLabel). Running X25519 key exchange…');
+      onStatus('Link open ($_pathLabel). Running X25519 key exchange…');
 
       // 1. Receive authenticated `hello` with receiver's fresh X25519 ephemeral pubkey
       final hello = _p2pUnpackControl(
@@ -215,17 +270,15 @@ class _P2pSenderSession {
       );
       final noncePrefix = _airRandomBytes(4);
 
-      await dc.send(
-        rtc.RTCDataChannelMessage.fromBinary(
-          _p2pPackControl(
-            <String, dynamic>{
-              'type': 'key_offer',
-              'session': invitation.sessionId,
-              'tx_eph_pub': _airBase64UrlEncode(txPubBytes),
-              'nonce_prefix': _airBase64UrlEncode(noncePrefix),
-            },
-            invitation.pskControlKey,
-          ),
+      await channel.send(
+        _p2pPackControl(
+          <String, dynamic>{
+            'type': 'key_offer',
+            'session': invitation.sessionId,
+            'tx_eph_pub': _airBase64UrlEncode(txPubBytes),
+            'nonce_prefix': _airBase64UrlEncode(noncePrefix),
+          },
+          invitation.pskControlKey,
         ),
       );
 
@@ -249,10 +302,8 @@ class _P2pSenderSession {
             ? 'The sender cancelled the transfer.'
             : 'Approval rejected or timed out.';
         try {
-          await dc.send(
-            rtc.RTCDataChannelMessage.fromBinary(
-              _p2pPackControl({'type': 'error', 'message': msg}, keys.controlKey),
-            ),
+          await channel.send(
+            _p2pPackControl({'type': 'error', 'message': msg}, keys.controlKey),
           );
         } catch (_) {}
         onFailed(msg);
@@ -260,20 +311,20 @@ class _P2pSenderSession {
       }
 
       // 4. Send authenticated `start` frame
-      await dc.send(
-        rtc.RTCDataChannelMessage.fromBinary(
-          _p2pPackControl(
-            <String, dynamic>{
-              'type': 'start',
-              'session': invitation.sessionId,
-              'file_size': invitation.fileSize,
-              'sha256': invitation.sha256Hash,
-              'chunk_size': _p2pShareChunkSize,
-              'offset': offset,
-              'cipher': 'DTLS1.3+X25519+ChaCha20-Poly1305',
-            },
-            keys.controlKey,
-          ),
+      await channel.send(
+        _p2pPackControl(
+          <String, dynamic>{
+            'type': 'start',
+            'session': invitation.sessionId,
+            'file_size': invitation.fileSize,
+            'sha256': invitation.sha256Hash,
+            'chunk_size': _p2pShareChunkSize,
+            'offset': offset,
+            'cipher': channel.isRelay
+                ? 'TLS1.3+X25519+ChaCha20-Poly1305'
+                : 'DTLS1.3+X25519+ChaCha20-Poly1305',
+          },
+          keys.controlKey,
         ),
       );
 
@@ -296,7 +347,6 @@ class _P2pSenderSession {
         if (_cancelled || _disposed) {
           throw const FileSystemException('Transfer cancelled.');
         }
-        await _p2pWaitForChannelDrain(dc);
         final remaining = invitation.fileSize - sent;
         final clear = await input.read(math.min(_p2pShareChunkSize, remaining));
         if (clear.isEmpty) {
@@ -309,16 +359,17 @@ class _P2pSenderSession {
           nonce: nonce,
           aad: utf8.encode('v3:${invitation.sessionId}:$seq:${clear.length}'),
         );
-        await dc.send(
-          rtc.RTCDataChannelMessage.fromBinary(
-            _p2pPackData(
-              sequence: seq,
-              plainLength: clear.length,
-              mac: box.mac.bytes,
-              cipherText: box.cipherText,
-            ),
+        await channel.send(
+          _p2pPackData(
+            sequence: seq,
+            plainLength: clear.length,
+            mac: box.mac.bytes,
+            cipherText: box.cipherText,
           ),
         );
+        if (channel.isRelay && seq % 4 == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
         sent += clear.length;
         bytesSinceUpdate += clear.length;
         seq++;
@@ -339,16 +390,14 @@ class _P2pSenderSession {
       }
 
       // 6. Send authenticated `complete` and wait for receiver SHA-256 ACK
-      await dc.send(
-        rtc.RTCDataChannelMessage.fromBinary(
-          _p2pPackControl(
-            <String, dynamic>{
-              'type': 'complete',
-              'sha256': invitation.sha256Hash,
-              'bytes': invitation.fileSize,
-            },
-            keys.controlKey,
-          ),
+      await channel.send(
+        _p2pPackControl(
+          <String, dynamic>{
+            'type': 'complete',
+            'sha256': invitation.sha256Hash,
+            'bytes': invitation.fileSize,
+          },
+          keys.controlKey,
         ),
       );
       onStatus('All blocks sent. Waiting for receiver SHA-256 confirmation…');
@@ -375,7 +424,9 @@ class _P2pSenderSession {
         averageBytesPerSecond: avgSpeed,
         resumedBytes: offset,
         internetUsed: true,
-        encryptionLabel: 'DTLS 1.3 + X25519 + ChaCha20-Poly1305',
+        encryptionLabel: channel.isRelay
+            ? 'TLS 1.3 + X25519 + ChaCha20-Poly1305'
+            : 'DTLS 1.3 + X25519 + ChaCha20-Poly1305',
         connectionPath: _pathLabel,
       );
       if (!_disposed) onComplete();
@@ -393,12 +444,16 @@ class _P2pSenderSession {
     if (_disposed) return;
     _disposed = true;
     _cancelled = true;
+    _fallbackTimer?.cancel();
+    _fallbackTimer = null;
     final c = _approvalCompleter;
     if (c != null && !c.isCompleted) c.complete(false);
     _approvalCompleter = null;
     _frames.close();
     await _sig?.close();
     _sig = null;
+    await _channel?.close();
+    _channel = null;
     try {
       await _dc?.close();
     } catch (_) {}
@@ -430,9 +485,12 @@ class _P2pReceiverSession {
   _P2pBlindSignalingClient? _sig;
   rtc.RTCPeerConnection? _pc;
   rtc.RTCDataChannel? _dc;
+  _P2pBinaryChannel? _channel;
+  Timer? _fallbackTimer;
   final _P2pFrameQueue _frames = _P2pFrameQueue();
   final List<rtc.RTCIceCandidate> _pendingRemoteIce = [];
   bool _remoteDescSet = false;
+  bool _fallingBack = false;
   bool _receiveStarted = false;
   bool _cancelled = false;
   bool _disposed = false;
@@ -458,11 +516,15 @@ class _P2pReceiverSession {
     _pc = pc;
 
     pc.onDataChannel = (dc) {
-      if (_disposed) return;
+      if (_disposed || _fallingBack) return;
       _dc = dc;
       _wireDataChannel(dc);
       if (dc.state == rtc.RTCDataChannelState.RTCDataChannelOpen) {
-        unawaited(_onChannelOpen());
+        _fallbackTimer?.cancel();
+        _fallbackTimer = null;
+        final ch = _P2pBinaryChannel.fromDataChannel(dc);
+        _channel = ch;
+        unawaited(_onChannelOpen(ch));
       }
     };
 
@@ -497,11 +559,9 @@ class _P2pReceiverSession {
     };
 
     pc.onConnectionState = (state) {
-      if (_disposed) return;
+      if (_disposed || _receiveStarted) return;
       if (state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        onFailed(
-          'Could not connect directly across these networks. Try same Wi-Fi, mobile hotspot, or Offline LAN mode.',
-        );
+        unawaited(_fallbackToWssRelay());
       }
     };
 
@@ -510,10 +570,15 @@ class _P2pReceiverSession {
 
   void _wireDataChannel(rtc.RTCDataChannel dc) {
     dc.onDataChannelState = (state) {
-      if (_disposed) return;
+      if (_disposed || _fallingBack) return;
       if (state == rtc.RTCDataChannelState.RTCDataChannelOpen) {
-        unawaited(_onChannelOpen());
-      } else if (state == rtc.RTCDataChannelState.RTCDataChannelClosed) {
+        _fallbackTimer?.cancel();
+        _fallbackTimer = null;
+        final ch = _P2pBinaryChannel.fromDataChannel(dc);
+        _channel = ch;
+        unawaited(_onChannelOpen(ch));
+      } else if (state == rtc.RTCDataChannelState.RTCDataChannelClosed &&
+          _receiveStarted) {
         _frames.close('The sender closed the P2P channel.');
       }
     };
@@ -544,6 +609,12 @@ class _P2pReceiverSession {
         'sdp': answer.sdp,
         'sdpType': answer.type,
       });
+      _fallbackTimer?.cancel();
+      _fallbackTimer = Timer(const Duration(seconds: 12), () {
+        if (!_receiveStarted && !_disposed && !_fallingBack) {
+          unawaited(_fallbackToWssRelay());
+        }
+      });
     } else if (type == 'ice') {
       final cmap = msg['candidate'];
       if (cmap is! Map) return;
@@ -560,21 +631,64 @@ class _P2pReceiverSession {
     }
   }
 
-  Future<void> _onChannelOpen() async {
+  Future<void> _fallbackToWssRelay() async {
+    if (_fallingBack || _receiveStarted || _disposed || _cancelled) return;
+    _fallingBack = true;
+    _fallbackTimer?.cancel();
+    _fallbackTimer = null;
+    onStatus(
+      'Direct P2P blocked by NAT — switching to zero-storage encrypted relay…',
+    );
+    await _sig?.close();
+    _sig = null;
+    try {
+      await _dc?.close();
+    } catch (_) {}
+    _dc = null;
+    try {
+      await _pc?.close();
+    } catch (_) {}
+    _pc = null;
+
+    try {
+      final relay = await _p2pConnectStreamRelay(
+        invitation: invitation,
+        role: 'receiver',
+        frames: _frames,
+      );
+      if (_disposed || _cancelled) {
+        await relay.close();
+        return;
+      }
+      _channel = relay;
+      await _onChannelOpen(relay);
+    } catch (e) {
+      if (!_disposed && !_cancelled) {
+        onFailed(
+          'Could not connect directly or via encrypted relay. ${e.toString().replaceFirst('SocketException: ', '')}',
+        );
+      }
+    }
+  }
+
+  Future<void> _onChannelOpen(_P2pBinaryChannel channel) async {
     if (_receiveStarted || _disposed) return;
     _receiveStarted = true;
-    final dc = _dc!;
-    final pc = _pc!;
+    final pc = _pc;
     final startedAt = DateTime.now();
     RandomAccessFile? output;
     bool deletePartial = false;
 
-    // Close blind signaling WebSocket immediately once P2P channel is open!
+    // Close blind signaling WebSocket immediately once link is open!
     unawaited(_sig?.close());
     _sig = null;
 
     try {
-      _pathLabel = await _p2pDescribeConnectionPath(pc);
+      _pathLabel = channel.isRelay
+          ? 'Encrypted Relay (WSS TLS 1.3)'
+          : (pc != null
+              ? await _p2pDescribeConnectionPath(pc)
+              : 'Direct P2P (Encrypted)');
       if (!_disposed) onPath(_pathLabel);
 
       // Prepare resumable partial file aligned to 64 KB blocks
@@ -613,18 +727,16 @@ class _P2pReceiverSession {
       final rxPubBytes = (await rxEph.extractPublicKey()).bytes;
       final rxNonce = _airRandomBytes(16);
 
-      await dc.send(
-        rtc.RTCDataChannelMessage.fromBinary(
-          _p2pPackControl(
-            <String, dynamic>{
-              'type': 'hello',
-              'session': invitation.sessionId,
-              'rx_eph_pub': _airBase64UrlEncode(rxPubBytes),
-              'rx_nonce': _airBase64UrlEncode(rxNonce),
-              'offset': offset,
-            },
-            invitation.pskControlKey,
-          ),
+      await channel.send(
+        _p2pPackControl(
+          <String, dynamic>{
+            'type': 'hello',
+            'session': invitation.sessionId,
+            'rx_eph_pub': _airBase64UrlEncode(rxPubBytes),
+            'rx_nonce': _airBase64UrlEncode(rxNonce),
+            'offset': offset,
+          },
+          invitation.pskControlKey,
         ),
       );
 
@@ -787,12 +899,10 @@ class _P2pReceiverSession {
       if (calculatedHash.toLowerCase() != invitation.sha256Hash) {
         deletePartial = true;
         try {
-          await dc.send(
-            rtc.RTCDataChannelMessage.fromBinary(
-              _p2pPackControl(
-                {'type': 'integrity_failed', 'sha256': calculatedHash},
-                keys.controlKey,
-              ),
+          await channel.send(
+            _p2pPackControl(
+              {'type': 'integrity_failed', 'sha256': calculatedHash},
+              keys.controlKey,
             ),
           );
         } catch (_) {}
@@ -806,12 +916,10 @@ class _P2pReceiverSession {
       _partialPath = null;
 
       try {
-        await dc.send(
-          rtc.RTCDataChannelMessage.fromBinary(
-            _p2pPackControl(
-              {'type': 'verified', 'sha256': calculatedHash},
-              keys.controlKey,
-            ),
+        await channel.send(
+          _p2pPackControl(
+            {'type': 'verified', 'sha256': calculatedHash},
+            keys.controlKey,
           ),
         );
       } catch (_) {}
@@ -850,7 +958,9 @@ class _P2pReceiverSession {
         averageBytesPerSecond: avgSpeed,
         resumedBytes: offset,
         internetUsed: true,
-        encryptionLabel: 'DTLS 1.3 + X25519 + ChaCha20-Poly1305',
+        encryptionLabel: channel.isRelay
+            ? 'TLS 1.3 + X25519 + ChaCha20-Poly1305'
+            : 'DTLS 1.3 + X25519 + ChaCha20-Poly1305',
         connectionPath: _pathLabel,
       );
 
@@ -886,9 +996,13 @@ class _P2pReceiverSession {
     if (_disposed) return;
     _disposed = true;
     _cancelled = true;
+    _fallbackTimer?.cancel();
+    _fallbackTimer = null;
     _frames.close();
     await _sig?.close();
     _sig = null;
+    await _channel?.close();
+    _channel = null;
     try {
       await _dc?.close();
     } catch (_) {}

@@ -799,37 +799,10 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
     }
 
     if (!mounted) return;
-    final controller = TextEditingController(text: prefill);
     final entered = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: CyberPalette.surface,
-        title: const Text(
-          'Paste Invite Code',
-          style: TextStyle(color: Colors.white),
-        ),
-        content: TextField(
-          controller: controller,
-          maxLines: 4,
-          style: const TextStyle(color: Colors.white, fontSize: 12),
-          decoration: const InputDecoration(
-            hintText: 'cybersecurity-toolkit-share:v3:...',
-            hintStyle: TextStyle(color: Colors.white38),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Load Invite'),
-          ),
-        ],
-      ),
+      builder: (_) => _PasteInviteDialog(initialText: prefill),
     );
-    controller.dispose();
     if (!mounted || entered == null || entered.isEmpty) return;
     try {
       _applyScannedInvite(entered);
@@ -1963,6 +1936,65 @@ class _OfflineFileSharePageState extends State<OfflineFileSharePage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _PasteInviteDialog extends StatefulWidget {
+  final String initialText;
+
+  const _PasteInviteDialog({required this.initialText});
+
+  @override
+  State<_PasteInviteDialog> createState() => _PasteInviteDialogState();
+}
+
+class _PasteInviteDialogState extends State<_PasteInviteDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: CyberPalette.surface,
+      title: const Text(
+        'Paste Invite Code',
+        style: TextStyle(color: Colors.white),
+      ),
+      content: TextField(
+        controller: _controller,
+        maxLines: 4,
+        autocorrect: false,
+        enableSuggestions: false,
+        smartDashesType: SmartDashesType.disabled,
+        smartQuotesType: SmartQuotesType.disabled,
+        style: const TextStyle(color: Colors.white, fontSize: 12),
+        decoration: const InputDecoration(
+          hintText: 'cybersecurity-toolkit-share:v3:...',
+          hintStyle: TextStyle(color: Colors.white38),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: const Text('Load Invite'),
+        ),
+      ],
     );
   }
 }
