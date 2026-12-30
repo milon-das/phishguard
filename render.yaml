@@ -3,7 +3,7 @@ services:
     name: phishguard-ml-backend
     env: python
     region: singapore
-    buildCommand: pip install -r backend/requirements.txt && python backend/download_models.py
+    buildCommand: pip install -r backend/requirements.txt && pip install --force-reinstall --no-deps git+https://github.com/wbond/oscrypto.git@d5f3437ed24257895ae1edd9e503cfb352e635a8 && python backend/download_models.py
     startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: PYTHON_VERSION
